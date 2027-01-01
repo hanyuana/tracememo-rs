@@ -331,11 +331,17 @@ impl BackendBridge {
         let core = Arc::clone(&self.core);
         let tx = self.tx.clone();
         self.rt.spawn(async move {
-            let sys = "你是『迹忆 TraceMemo』年度温暖记忆策展人。根据用户这一年的真实微信聊天统计数据，写一段 180~260 字的专属年终总结评语：1. 给出一个 4~6 字的年度关键词；2. 结合具体数字、活跃月份、深夜作息与高频热词，写出有温度、有画面感的年度回顾；3. 严禁虚构未提供的数据。";
+            let sys = "你是『迹忆 TraceMemo』年度记忆策展人与深度洞察分析师。\
+                       请根据提供的真实年度聊天统计数据与按月采样的聊天切片，撰写一份有温度、有洞察、拒绝空话的专属年终分析报告（350~550 字），严格按以下 4 个小节输出：\n\
+                       【年度关键词】给出 1 个 4~6 字关键词 + 一句话年度定调\n\
+                       【这一年的主线故事】结合各月切片与热词，梳理这一年你主要在忙什么、关注什么、有哪些高光节点\n\
+                       【人际温度与作息画像】结合 Top 联系榜、深夜时段与互动风格，点评你的人际节奏与生活状态\n\
+                       【致下一年的寄语】写 2 句真诚有力的年度寄语\n\
+                       铁律：所有数字、人名、事件必须忠于输入材料，严禁编造不存在的经历。";
             let usr = report.format_for_llm();
             let res = core
                 .magpie
-                .complete_direct(sys, &usr, model.as_deref(), 0.5)
+                .complete_direct(sys, &usr, model.as_deref(), 0.45)
                 .await
                 .map(|(text, _)| text.trim().to_string())
                 .map_err(|e| e.to_string());

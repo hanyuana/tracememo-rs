@@ -3,6 +3,7 @@ use eframe::egui::{
     TextureHandle, Ui, Vec2,
 };
 use tracememo_core::SessionSummary;
+use tracememo_magpie::MagpieStatus;
 
 use crate::annual_report::{AnnualReport, AnnualScope, AnnualTheme};
 use crate::icons::{draw_icon, Icon};
@@ -22,6 +23,8 @@ pub fn render_annual_view(
     ui: &mut Ui,
     pal: &Palette,
     sessions: &[SessionSummary],
+    magpie: Option<&MagpieStatus>,
+    selected_model: &mut String,
     selected_year: &mut i32,
     scope: &mut AnnualScope,
     target_username: &mut String,
@@ -65,6 +68,28 @@ pub fn render_annual_view(
                                     ui.selectable_value(selected_year, y, format!("{y} 年"));
                                 }
                             });
+
+                        if let Some(mp) = magpie {
+                            ui.add_space(10.0);
+                            ui.label(RichText::new("AI 模型:").size(13.0).color(pal.text_secondary));
+                            egui::ComboBox::from_id_salt("annual_model_combo")
+                                .width(190.0)
+                                .selected_text(if selected_model.is_empty() {
+                                    "自动优选模型"
+                                } else {
+                                    selected_model.as_str()
+                                })
+                                .show_ui(ui, |ui| {
+                                    ui.selectable_value(selected_model, String::new(), "自动优选模型");
+                                    for m in &mp.models {
+                                        ui.selectable_value(
+                                            selected_model,
+                                            m.id.clone(),
+                                            format!("{} · {}", m.provider, m.display_name),
+                                        );
+                                    }
+                                });
+                        }
                     });
 
                     ui.add_space(8.0);
@@ -171,10 +196,10 @@ pub fn render_annual_view(
                         });
                         if report.is_some() {
                             ui.add_enabled_ui(!generating_ai, |ui| {
-                                if subtle_btn(
+                                if primary_btn(
                                     ui,
                                     pal,
-                                    if generating_ai { "AI 撰写中..." } else { "AI 润色年度寄语" },
+                                    if generating_ai { "AI 深度分析中..." } else { "AI 深度年度分析" },
                                 )
                                 .clicked()
                                 {
@@ -232,6 +257,19 @@ pub fn render_annual_view(
                             );
                         }
                     });
+
+                    if !r.ai_commentary.trim().is_empty() {
+                        ui.add_space(12.0);
+                        card_frame(pal).show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                draw_icon(ui, Icon::Sparkle, 16.0, pal.ai_indigo);
+                                ui.label(RichText::new("AI 深度年度分析").size(14.5).color(pal.text_primary).strong());
+                                pill_tag(ui, "已同步至海报与 HTML", pal.ai_soft, pal.ai_indigo);
+                            });
+                            ui.add_space(8.0);
+                            ui.label(RichText::new(&r.ai_commentary).size(13.0).color(pal.text_primary));
+                        });
+                    }
 
                     ui.add_space(12.0);
                     card_frame(pal).show(ui, |ui| {

@@ -70,6 +70,8 @@ pub struct AnnualReport {
     pub top_keywords: Vec<(String, usize)>,
     pub persona_title: String,
     pub persona_desc: String,
+    /// 按全年时间轴均匀采样的代表性真实原话，供 AI 深度年度分析使用（不含敏感系统消息）
+    pub ai_samples: Vec<String>,
     pub ai_commentary: String,
 }
 
@@ -101,7 +103,7 @@ impl AnnualReport {
             .take(5)
             .map(|(n, c, _, _)| format!("{n}({c}条)"))
             .collect();
-        format!(
+        let mut text = format!(
             "年份：{} 年\n范围：{}\n总消息：{} 条（发出 {} / 收到 {}），总字数约 {} 字，活跃 {} 天\n\
              最忙月份：{peak_m}；最活跃时段：{peak_h}；深夜（23:00-05:00）消息：{} 条\n\
              单日峰值：{}\n年度人设：{}（{}）\n年度 Top 榜：{}\n年度热词：{}",
@@ -121,7 +123,22 @@ impl AnnualReport {
             self.persona_desc,
             top5.join("、"),
             kws.join("、"),
-        )
+        );
+        if let Some((t, who, msg)) = &self.first_msg {
+            text.push_str(&format!("\n新年第一句：[{t}] {who}: {msg}"));
+        }
+        if let Some((t, who, msg)) = &self.latest_night_msg {
+            text.push_str(&format!("\n最晚深夜记忆：[{t}] {who}: {msg}"));
+        }
+        if !self.ai_samples.is_empty() {
+            text.push_str("\n\n【全年代表性聊天切片（按时间/会话均匀采样，用于提炼真实年度主线）】：\n");
+            for s in &self.ai_samples {
+                text.push_str("- ");
+                text.push_str(s);
+                text.push('\n');
+            }
+        }
+        text
     }
 }
 
@@ -193,6 +210,7 @@ pub fn build_annual_report(
     let mut day_counts: HashMap<String, usize> = HashMap::new();
     let mut rank_map: HashMap<String, (usize, usize, usize)> = HashMap::new();
     let mut sampled_texts: Vec<String> = Vec::new();
+    let mut monthly_samples: [Vec<String>; 12] = Default::default();
     let mut first_ts = i64::MAX;
     let mut latest_night_score: i32 = -1;
 
@@ -285,6 +303,16 @@ pub fn build_annual_report(
                     if sampled_texts.len() < 8000 && char_cnt >= 3 && !clean.starts_with("http") {
                         sampled_texts.push(clean.chars().take(80).collect());
                     }
+                    // 每月保留最多 6 条有信息量的真实对话切片，供 AI 提炼全年主线
+                    if monthly_samples[mi].len() < 6 && (8..=120).contains(&char_cnt) && !clean.starts_with("http") {
+                        let role = if m.is_self { "我" } else { rank_key.as_str() };
+                        monthly_samples[mi].push(format!(
+                            "[{} | {}] {}",
+                            dt.format("%m-%d"),
+                            trunc(role, 8),
+                            trunc(&clean.replace('\n', " "), 60)
+                        ));
+                    }
                 }
             }
 
@@ -319,6 +347,9 @@ pub fn build_annual_report(
     let (ptitle, pdesc) = compute_persona(&report);
     report.persona_title = ptitle;
     report.persona_desc = pdesc;
+    for bucket in monthly_samples {
+        report.ai_samples.extend(bucket);
+    }
 
     Ok(report)
 }

@@ -826,6 +826,8 @@ impl eframe::App for TraceMemoNativeApp {
                             ui,
                             &pal,
                             &self.sessions,
+                            self.magpie.as_ref(),
+                            &mut self.selected_model,
                             &mut self.annual_year,
                             &mut self.annual_scope,
                             &mut self.annual_target_username,
