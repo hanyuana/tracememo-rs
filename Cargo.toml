@@ -5,7 +5,6 @@ members = [
   "crates/tracememo-memory",
   "crates/tracememo-magpie",
   "crates/tracememo-native",
-  "src-tauri",
 ]
 
 [workspace.package]
@@ -48,6 +47,8 @@ windows-sys = { version = "0.59", features = [
 ] }
 
 [profile.release]
-opt-level = "s"
+opt-level = "z"
+lto = "thin"
+codegen-units = 1
 strip = true
 panic = "abort"

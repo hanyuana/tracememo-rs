@@ -22,7 +22,4 @@ dirs.workspace = true
 eframe = { version = "0.31", default-features = false, features = ["glow", "default_fonts"] }
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "gif", "webp", "bmp"] }
 reqwest.workspace = true
-base64.workspace = true
-sha2.workspace = true
-regex = "1"
 resvg = "0.45"

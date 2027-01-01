@@ -12,7 +12,6 @@ use crate::group_intel::{analyze_group_intel, GroupIntelDossier, SummaryTimeScop
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum PosterPreset {
-    CarAndDealSoul,
     SoulfulDaily,
     ProjectReview,
     MarketIntel,
@@ -20,15 +19,17 @@ pub enum PosterPreset {
     Custom,
     // 兼容旧版序列化枚举名
     StandardDaily,
+    CarAndDealSoul,
 }
 
 impl PosterPreset {
     pub fn label(self) -> &'static str {
         match self {
-            Self::CarAndDealSoul => "车源/行情王牌情报官（精确盘点发车数与车商）",
-            Self::SoulfulDaily | Self::StandardDaily => "群聊灵魂主编日报（点名引金句·拒绝套话）",
+            Self::SoulfulDaily | Self::StandardDaily | Self::CarAndDealSoul => {
+                "群聊灵魂主编日报（点名引金句·拒绝套话）"
+            }
             Self::ProjectReview => "项目推进与拍板待办纪要",
-            Self::MarketIntel => "羊毛好价与避坑线报清单",
+            Self::MarketIntel => "干货线报与避坑清单",
             Self::QuickThree => "极简三点毒辣速览",
             Self::Custom => "自定义章节与主编人设",
         }
@@ -36,31 +37,25 @@ impl PosterPreset {
 
     pub fn default_sections(self) -> &'static str {
         match self {
-            Self::CarAndDealSoul => {
-                "今日盘面硬核战报\n头号发车王与主力车商榜\n高关注度尖货车源点名\n群内求购互动与行情锐评"
+            Self::SoulfulDaily | Self::StandardDaily | Self::CarAndDealSoul => {
+                "今日核心话题\n灵魂人物与名言金句\n关键共识与真干货\n主编毒舌总结"
             }
-            Self::SoulfulDaily | Self::StandardDaily => {
-                "今日最炸核心话题\n灵魂人物与名言金句\n关键共识与真干货\n主编毒舌总结"
-            }
-            Self::ProjectReview => "核心进展与交付物\n拍板决策与报价数字\n卡点风险点名\n明确责任人与下一步",
-            Self::MarketIntel => "今日神价/硬货标的汇总\n头号线报王贡献榜\n行情风向与避坑提醒",
+            Self::ProjectReview => "核心进展与交付物\n拍板决策与关键数字\n卡点风险点名\n明确责任人与下一步",
+            Self::MarketIntel => "今日高价值信息汇总\n头号分享贡献榜\n风向研判与避坑提醒",
             Self::QuickThree => "今日盘面一句话定调\n最值得看的硬核信息\n谁最活跃/说了什么",
-            Self::Custom => "核心盘面概览\n重点人物与发布明细\n高价值精选要点",
+            Self::Custom => "核心盘面概览\n重点人物与互动明细\n高价值精选要点",
         }
     }
 
     pub fn default_instruction(self) -> &'static str {
         match self {
-            Self::CarAndDealSoul => {
-                "你是深耕二手车与行情圈十年的金牌情报主编！必须结合【硬核统计档案】精确报出：今天共发布了多少台车/标的信息、谁发得最多（发了几台、具体是什么年款车型配置报价）、其他主力车商各自发了什么代表车；挑出车况极品（如原版原漆/实表少/价格狠）的尖货重点点评，语气专业老练、有江湖气，严禁空洞套话！"
-            }
-            Self::SoulfulDaily | Self::StandardDaily => {
+            Self::SoulfulDaily | Self::StandardDaily | Self::CarAndDealSoul => {
                 "你是群里的灵魂观察员兼毒舌主编！严禁写『群友们积极讨论了』之类的公文废话。必须点真名（昵称）、还原真实对话交锋、引用神回复或核心数字，让人一眼看懂今天谁最活跃、聊透了什么事！"
             }
             Self::ProjectReview => "聚焦具体业务推进、金额数字、时间死线与具体责任人昵称，不漏关键承诺。",
-            Self::MarketIntel => "精准提炼每条好价/资源的发布人、具体型号价格、入手门槛与群友实测避坑反馈。",
-            Self::QuickThree => "字字珠玑、信息密度拉满，带具体人名、车型/事项与核心数字。",
-            Self::Custom => "请结合硬核统计数据与原始对话，有血有肉地输出具体人名、标的型号与关键数字。",
+            Self::MarketIntel => "精准提炼每条干货/资源的发布人、关键细节与群友实测反馈。",
+            Self::QuickThree => "字字珠玑、信息密度拉满，带具体人名、核心事项与数字。",
+            Self::Custom => "请结合统计档案与原始对话，有血有肉地输出具体人名、事项与关键数字。",
         }
     }
 }
@@ -78,13 +73,13 @@ pub struct PosterSummaryConfig {
 
 impl Default for PosterSummaryConfig {
     fn default() -> Self {
-        let p = PosterPreset::CarAndDealSoul;
+        let p = PosterPreset::SoulfulDaily;
         Self {
             preset: p,
             time_scope: SummaryTimeScope::Today,
             sections_raw: p.default_sections().to_string(),
             custom_instruction: p.default_instruction().to_string(),
-            sample_msg_count: 1500,
+            sample_msg_count: 1000,
             show_speaker_rank: true,
         }
     }
@@ -96,12 +91,11 @@ impl PosterSummaryConfig {
             .ok()
             .and_then(|s| serde_json::from_str(&s).ok())
             .unwrap_or_default();
-        // 自动把旧版过于局促的 80 条上限升级到至少 1000 条
         if cfg.sample_msg_count <= 80 {
-            cfg.sample_msg_count = 1500;
+            cfg.sample_msg_count = 1000;
         }
-        if cfg.preset == PosterPreset::StandardDaily {
-            cfg.preset = PosterPreset::CarAndDealSoul;
+        if matches!(cfg.preset, PosterPreset::StandardDaily | PosterPreset::CarAndDealSoul) {
+            cfg.preset = PosterPreset::SoulfulDaily;
             cfg.sections_raw = cfg.preset.default_sections().to_string();
             cfg.custom_instruction = cfg.preset.default_instruction().to_string();
         }
@@ -138,10 +132,10 @@ impl PosterSummaryConfig {
     }
 
     pub fn system_persona(&self) -> &'static str {
-        "你是『迹忆 TraceMemo』首席群聊情报分析官与毒辣主编。\
-         你的写作信条：1. 绝对忠于【Rust 硬核统计档案】中的精确发车/发布台数、排行榜和人名，绝不瞎编数字；\
-         2. 拒绝任何没有信息量的套话，每一条都必须有真名（群友昵称）、真车型/真事项、真年份价格或精彩原话；\
-         3. 行文干脆利落、鲜活有灵魂，让人一眼看清今天群里到底发了多少台车/多少条干货、谁是头号主力、发了哪些具体好货！"
+        "你是『迹忆 TraceMemo』首席群聊洞察官与毒辣主编。\
+         你的写作信条：1. 绝对忠于【Rust 本地统计档案】中的精确发言数、活跃榜和人名，绝不瞎编数字；\
+         2. 拒绝任何没有信息量的套话，每一条都必须有真名（群友昵称）、真实讨论事项、核心数字或精彩原话；\
+         3. 行文干脆利落、鲜活有灵魂，让人一眼看清这段时间群里到底聊透了什么事！"
     }
 
     pub fn build_ai_prompt(
@@ -243,22 +237,27 @@ fn build_default_dossier_sections(
     messages: &[ChatMessage],
 ) -> Vec<ParsedSection> {
     let mut out = Vec::new();
-    if dossier.total_listings > 0 {
-        let noun = if dossier.is_vehicle_scene { "台车源" } else { "条标的" };
-        let mut pub_lines = Vec::new();
-        for p in dossier.top_publishers.iter().filter(|x| !x.listings.is_empty()).take(5) {
-            let sample = p.listings.iter().take(2).cloned().collect::<Vec<_>>().join("；");
-            pub_lines.push(format!(
-                "{}（共发 {} {}）：{}",
-                p.sender_name,
-                p.listings.len(),
-                noun,
-                sample
-            ));
-        }
+    if !dossier.member_titles.is_empty() {
+        let bullets = dossier
+            .member_titles
+            .iter()
+            .map(|(name, title, reason)| format!("{name}「{title}」：{reason}"))
+            .collect();
         out.push(ParsedSection {
-            title: format!("自动盘点：共识别 {} {}", dossier.total_listings, noun),
-            bullets: pub_lines,
+            title: "群友图鉴与趣味称号".into(),
+            bullets,
+        });
+    }
+    if !dossier.top_keywords.is_empty() {
+        let kws: Vec<String> = dossier
+            .top_keywords
+            .iter()
+            .take(12)
+            .map(|(w, c)| format!("{w}({c}次)"))
+            .collect();
+        out.push(ParsedSection {
+            title: "高频热词雷达".into(),
+            bullets: vec![kws.join(" · ")],
         });
     }
     let mut digest = Vec::new();
@@ -285,63 +284,44 @@ pub fn build_poster_svg(
 ) -> (u32, u32, String) {
     let width = 700u32;
     let date_str = Local::now().format("%Y-%m-%d %H:%M").to_string();
-    let noun = if dossier.is_vehicle_scene { "台车源" } else { "条标的" };
 
-    // 顶部 4 宫格硬核指标条
     let king_name = dossier
-        .top_publishers
+        .top_speakers
         .first()
-        .map(|p| trunc(&p.sender_name, 7))
+        .map(|(n, _, _)| trunc(n, 7))
         .unwrap_or_else(|| "-".into());
     let king_sub = dossier
-        .top_publishers
+        .top_speakers
         .first()
-        .map(|p| {
-            if !p.listings.is_empty() {
-                format!("发 {} {}", p.listings.len(), noun)
-            } else {
-                format!("发 {} 条", p.msg_count)
-            }
-        })
+        .map(|(_, cnt, _)| format!("发言 {cnt} 条"))
         .unwrap_or_default();
 
     let mut cursor_y = 304u32;
     let mut blocks_svg = String::new();
 
-    if show_speaker_rank && !dossier.top_publishers.is_empty() {
-        let top_n: Vec<_> = dossier.top_publishers.iter().take(4).collect();
+    if show_speaker_rank && !dossier.top_speakers.is_empty() {
+        let top_n: Vec<_> = dossier.top_speakers.iter().take(4).collect();
         let rank_h = 64 + (top_n.len() as u32) * 42;
-        let max_score = top_n
-            .iter()
-            .map(|p| if !p.listings.is_empty() { p.listings.len() * 10 + p.msg_count } else { p.msg_count })
-            .max()
-            .unwrap_or(1)
-            .max(1);
+        let max_score = top_n.iter().map(|(_, c, _)| *c).max().unwrap_or(1).max(1);
 
         let mut bars = String::new();
-        for (idx, p) in top_n.iter().enumerate() {
+        for (idx, (name, cnt, imgs)) in top_n.iter().enumerate() {
             let by = cursor_y + 56 + (idx as u32) * 42;
             let ty = by + 13;
-            let score = if !p.listings.is_empty() { p.listings.len() * 10 + p.msg_count } else { p.msg_count };
-            let bar_w = ((score as f32 / max_score as f32) * 290.0).round().max(18.0) as u32;
-            let right_txt = if !p.listings.is_empty() {
-                format!("{} {} · {} 图", p.listings.len(), noun, p.image_count)
-            } else {
-                format!("{} 条 · {} 图", p.msg_count, p.image_count)
-            };
+            let bar_w = ((*cnt as f32 / max_score as f32) * 290.0).round().max(18.0) as u32;
+            let right_txt = format!("{cnt} 条 · {imgs} 图");
             bars.push_str(&format!(
                 r##"<text x="52" y="{ty}" font-size="14" fill="#334155" font-weight="bold">{}</text>
                 <rect x="196" y="{by}" width="290" height="15" rx="7.5" fill="#EEF2F6"/>
                 <rect x="196" y="{by}" width="{bar_w}" height="15" rx="7.5" fill="url(#barGrad)"/>
                 <text x="500" y="{ty}" font-size="13" fill="#059669" font-weight="bold">{}</text>"##,
-                esc_xml(&trunc(&p.sender_name, 9)),
+                esc_xml(&trunc(name, 9)),
                 esc_xml(&right_txt)
             ));
         }
-        let rank_title = if dossier.total_listings > 0 { "主力发车 / 情报贡献榜" } else { "活跃发言排行" };
         blocks_svg.push_str(&format!(
             r##"<rect x="24" y="{cursor_y}" width="652" height="{rank_h}" rx="18" fill="#FFFFFF" stroke="#E2E8F0"/>
-            <text x="52" y="{}" font-size="16.5" fill="#0F172A" font-weight="bold">{rank_title}</text>{bars}"##,
+            <text x="52" y="{}" font-size="16.5" fill="#0F172A" font-weight="bold">活跃发言排行</text>{bars}"##,
             cursor_y + 36
         ));
         cursor_y += rank_h + 16;
@@ -395,23 +375,23 @@ pub fn build_poster_svg(
   <text x="42" y="236" font-size="12" fill="#64748B">有效发言消息</text>
   <text x="42" y="268" font-size="22" fill="#0F172A" font-weight="bold">{} 条</text>
   <rect x="190" y="210" width="154" height="78" rx="14" fill="#FFFFFF" stroke="#E2E8F0"/>
-  <text x="208" y="236" font-size="12" fill="#64748B">识别发布{noun}</text>
-  <text x="208" y="268" font-size="22" fill="#059669" font-weight="bold">{}</text>
+  <text x="208" y="236" font-size="12" fill="#64748B">活跃发言人数</text>
+  <text x="208" y="268" font-size="22" fill="#059669" font-weight="bold">{} 人</text>
   <rect x="356" y="210" width="154" height="78" rx="14" fill="#FFFFFF" stroke="#E2E8F0"/>
-  <text x="374" y="236" font-size="12" fill="#64748B">群内实拍原图</text>
+  <text x="374" y="236" font-size="12" fill="#64748B">图片与表情</text>
   <text x="374" y="268" font-size="22" fill="#0F172A" font-weight="bold">{} 张</text>
   <rect x="522" y="210" width="154" height="78" rx="14" fill="#FFFFFF" stroke="#E2E8F0"/>
-  <text x="538" y="236" font-size="12" fill="#64748B">头号发布主力</text>
+  <text x="538" y="236" font-size="12" fill="#64748B">头号活跃人物</text>
   <text x="538" y="261" font-size="15.5" fill="#1D4ED8" font-weight="bold">{}</text>
   <text x="538" y="279" font-size="11.5" fill="#64748B">{}</text>
   {blocks_svg}
-  <text x="350" y="{}" text-anchor="middle" font-size="12" fill="#94A3B8">TraceMemo-RS · 硬核数据预统计 + Magpie 深度总结</text>
+  <text x="350" y="{}" text-anchor="middle" font-size="12" fill="#94A3B8">TraceMemo-RS · 纯 Rust 本地隐私优先工作台</text>
 </svg>"##,
         esc_xml(&trunc(session_title, 20)),
         esc_xml(&dossier.scope_label),
         dossier.total_messages,
-        dossier.total_listings,
-        dossier.total_images,
+        dossier.active_speakers,
+        dossier.total_images + dossier.total_stickers,
         esc_xml(&king_name),
         esc_xml(&king_sub),
         total_h - 14,
@@ -443,24 +423,14 @@ pub fn shared_svg_fontdb() -> std::sync::Arc<usvg::fontdb::Database> {
         .clone()
 }
 
-pub fn render_poster_on_demand(
-    session_title: &str,
-    messages: &[ChatMessage],
-    dossier: &GroupIntelDossier,
-    summary_text: &str,
-    cfg: &PosterSummaryConfig,
-) -> Result<RenderedPoster> {
-    let sections = parse_structured_sections(summary_text, &cfg.section_titles(), dossier, messages);
-    let (w, h, svg) = build_poster_svg(session_title, dossier, &sections, cfg.show_speaker_rank);
-
-    let mut opt = usvg::Options {
+pub fn render_svg_to_poster(svg: &str, w: u32, h: u32) -> Result<RenderedPoster> {
+    let opt = usvg::Options {
         font_family: "Microsoft YaHei".to_string(),
         fontdb: shared_svg_fontdb(),
         ..Default::default()
     };
-    let _ = &mut opt;
 
-    let tree = usvg::Tree::from_str(&svg, &opt).map_err(|e| anyhow!("解析 SVG 失败: {e}"))?;
+    let tree = usvg::Tree::from_str(svg, &opt).map_err(|e| anyhow!("解析 SVG 失败: {e}"))?;
     let mut pixmap = tiny_skia::Pixmap::new(w, h).ok_or_else(|| anyhow!("分配画布失败"))?;
     resvg::render(&tree, tiny_skia::Transform::default(), &mut pixmap.as_mut());
 
@@ -472,6 +442,18 @@ pub fn render_poster_on_demand(
         color_image,
         png_bytes,
     })
+}
+
+pub fn render_poster_on_demand(
+    session_title: &str,
+    messages: &[ChatMessage],
+    dossier: &GroupIntelDossier,
+    summary_text: &str,
+    cfg: &PosterSummaryConfig,
+) -> Result<RenderedPoster> {
+    let sections = parse_structured_sections(summary_text, &cfg.section_titles(), dossier, messages);
+    let (w, h, svg) = build_poster_svg(session_title, dossier, &sections, cfg.show_speaker_rank);
+    render_svg_to_poster(&svg, w, h)
 }
 
 fn wrap_lines(items: &[String], max_chars: usize) -> Vec<String> {
@@ -497,7 +479,9 @@ fn trunc(s: &str, max: usize) -> String {
 }
 
 fn esc_xml(s: &str) -> String {
-    crate::video_studio::clean_display_text(s)
+    s.chars()
+        .filter(|&c| !c.is_control() && !matches!(c as u32, 0xFE0E..=0xFE0F | 0x200D))
+        .collect::<String>()
         .replace('&', "&amp;")
         .replace('<', "&lt;")
         .replace('>', "&gt;")

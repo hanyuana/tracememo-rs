@@ -1,27 +1,24 @@
 #![windows_subsystem = "windows"]
 
+mod annual_report;
 mod backend;
-mod blackboard_photos;
-mod explainer_video;
 mod group_intel;
-#[cfg(test)]
-mod vehicle_history;
 mod icons;
 mod onboarding;
 mod poster;
 mod services_ext;
 mod theme;
-mod video_studio;
+mod views_annual;
 mod views_chat;
 mod views_monitor;
 mod views_studio;
-mod views_video;
 
 use std::collections::{HashMap, VecDeque};
-use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
+use annual_report::{export_annual_html, render_annual_poster, AnnualReport, AnnualTheme};
 use backend::{BackendBridge, BgEvent};
+use chrono::Datelike;
 use eframe::egui::{
     self, Align, Color32, CornerRadius, Frame, Layout, Margin, RichText, Stroke, TextureHandle,
 };
@@ -38,7 +35,7 @@ use tracememo_core::{
 };
 use tracememo_magpie::{AskWechatResponse, MagpieStatus};
 use tracememo_memory::{CognitiveMemoryStats, EpisodicEvidence, RamTelemetry, SemanticFact};
-use video_studio::{ComfyProbeStatus, VideoStudioConfig};
+use views_annual::{render_annual_view, AnnualAction};
 use views_chat::{render_chat_archive_view, ChatViewAction, MediaThumbState, SessionFilterKind};
 use views_monitor::{
     render_group_members_drawer, render_monitor_warehouse_view, DrawerSubTab, MonitorAction,
@@ -46,7 +43,6 @@ use views_monitor::{
 use views_studio::{
     render_ask_magpie_view, render_memory_bento_view, render_poster_studio_view, StudioAction,
 };
-use views_video::{render_video_studio_view, VideoViewAction};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum NavTab {
@@ -54,7 +50,7 @@ enum NavTab {
     Monitor,
     Ask,
     Poster,
-    Video,
+    Annual,
     Memory,
 }
 
@@ -117,17 +113,19 @@ struct TraceMemoNativeApp {
     poster_size: (usize, usize),
     saved_poster_path: Option<String>,
 
-    comfy_status: ComfyProbeStatus,
-    video_cfg: VideoStudioConfig,
-    video_narration_draft: String,
-    video_wan_prompt: String,
-    video_pinned_photo: Option<PathBuf>,
-    drafting_video_script: bool,
-    rendering_video: bool,
-    video_progress: String,
+    annual_year: i32,
+    annual_scope_idx: usize,
+    annual_theme: AnnualTheme,
+    annual_generating: bool,
+    annual_progress: String,
+    annual_generating_ai: bool,
+    annual_report: Option<AnnualReport>,
+    annual_poster_tex: Option<TextureHandle>,
+    annual_poster_png: Vec<u8>,
+    annual_saved_hint: Option<String>,
+
     history_progress: String,
     importing_history: bool,
-    last_video_path: Option<PathBuf>,
 
     media_cache: HashMap<String, MediaThumbState>,
     media_lru: VecDeque<String>,
@@ -151,10 +149,10 @@ impl TraceMemoNativeApp {
         let facts = bridge.core.memory.list_facts().unwrap_or_default();
         let monitor_cfg = MonitorConfig::load(&bridge.core.app_data_dir);
         let poster_cfg = PosterSummaryConfig::load(&bridge.core.app_data_dir);
-        let video_cfg = VideoStudioConfig::load(&bridge.core.app_data_dir);
-        bridge.spawn_probe_comfy(video_cfg.comfy_url.clone(), cc.egui_ctx.clone());
         let warehouse_stats = bridge.core.warehouse.stats();
         let member_events = bridge.core.warehouse.list_member_events(60);
+        let now = chrono::Local::now();
+        let default_annual_year = if now.month() <= 2 { now.year() - 1 } else { now.year() };
 
         Self {
             bridge,
@@ -210,17 +208,18 @@ impl TraceMemoNativeApp {
             poster_png: Vec::new(),
             poster_size: (700, 780),
             saved_poster_path: None,
-            comfy_status: ComfyProbeStatus::default(),
-            video_cfg,
-            video_narration_draft: String::new(),
-            video_wan_prompt: String::new(),
-            video_pinned_photo: None,
-            drafting_video_script: false,
-            rendering_video: false,
-            video_progress: String::new(),
+            annual_year: default_annual_year,
+            annual_scope_idx: 0,
+            annual_theme: AnnualTheme::MidnightStar,
+            annual_generating: false,
+            annual_progress: String::new(),
+            annual_generating_ai: false,
+            annual_report: None,
+            annual_poster_tex: None,
+            annual_poster_png: Vec::new(),
+            annual_saved_hint: None,
             history_progress: String::new(),
             importing_history: false,
-            last_video_path: None,
             media_cache: HashMap::new(),
             media_lru: VecDeque::new(),
             ocr_texts: HashMap::new(),
@@ -350,33 +349,51 @@ impl TraceMemoNativeApp {
                         self.toast = format!("图片识字失败: {e}");
                     }
                 },
-                BgEvent::ComfyProbed(st) => {
-                    self.comfy_status = st;
+                BgEvent::AnnualProgress(p) => {
+                    self.annual_progress = p;
                 }
-                BgEvent::VideoScriptReady(res) => {
-                    self.drafting_video_script = false;
+                BgEvent::AnnualReportReady(res) => {
+                    self.annual_generating = false;
                     match res {
-                        Ok((nar, wp)) => {
-                            self.video_narration_draft = nar;
-                            self.video_wan_prompt = wp;
-                        }
-                        Err(e) => self.toast = format!("撰稿失败: {e}"),
-                    }
-                }
-                BgEvent::VideoProgress(p) => {
-                    self.video_progress = p;
-                }
-                BgEvent::VideoFinished(res) => {
-                    self.rendering_video = false;
-                    match res {
-                        Ok(p) => {
-                            self.video_progress = "短视频渲染完成！已保存至桌面。".into();
-                            self.last_video_path = Some(p);
+                        Ok(report) => {
+                            self.annual_progress = format!(
+                                "统计完成：共扫描 {} 个会话，{} 年累计 {} 条消息",
+                                report.scanned_sessions, report.year, report.total_messages
+                            );
+                            if let Ok(rp) = render_annual_poster(&report, self.annual_theme) {
+                                self.annual_poster_png = rp.png_bytes;
+                                self.annual_poster_tex = Some(ctx.load_texture(
+                                    "annual_poster_preview",
+                                    rp.color_image,
+                                    egui::TextureOptions::LINEAR,
+                                ));
+                            }
+                            self.annual_report = Some(report);
                         }
                         Err(e) => {
-                            self.video_progress = format!("视频生成出错: {e}");
-                            self.toast = format!("视频出错: {e}");
+                            self.annual_progress = format!("生成失败：{e}");
+                            self.toast = format!("年终总结出错: {e}");
                         }
+                    }
+                }
+                BgEvent::AnnualAiReady(res) => {
+                    self.annual_generating_ai = false;
+                    match res {
+                        Ok(text) => {
+                            if let Some(ref mut r) = self.annual_report {
+                                r.ai_commentary = text;
+                                if let Ok(rp) = render_annual_poster(r, self.annual_theme) {
+                                    self.annual_poster_png = rp.png_bytes;
+                                    self.annual_poster_tex = Some(ctx.load_texture(
+                                        "annual_poster_preview",
+                                        rp.color_image,
+                                        egui::TextureOptions::LINEAR,
+                                    ));
+                                }
+                            }
+                            self.annual_progress = "AI 年度寄语已写入长图海报".into();
+                        }
+                        Err(e) => self.toast = format!("AI 寄语生成失败: {e}"),
                     }
                 }
                 BgEvent::HistoryProgress(progress) => self.history_progress = progress,
@@ -470,10 +487,10 @@ impl TraceMemoNativeApp {
 
                 for (tab, icon, label) in [
                     (NavTab::Archive, Icon::Chat, "对话档案"),
-                    (NavTab::Monitor, Icon::Lock, "监控与入库"),
+                    (NavTab::Annual, Icon::Sparkle, "年终总结"),
+                    (NavTab::Poster, Icon::Poster, "群聊总结与海报"),
                     (NavTab::Ask, Icon::Sparkle, "问问迹忆"),
-                    (NavTab::Poster, Icon::Poster, "灵魂总结与海报"),
-                    (NavTab::Video, Icon::Sparkle, "AI 视频工坊"),
+                    (NavTab::Monitor, Icon::Lock, "监控与入库"),
                     (NavTab::Memory, Icon::Memory, "记忆与性能"),
                 ] {
                     let active = self.tab == tab;
@@ -503,9 +520,6 @@ impl TraceMemoNativeApp {
                         self.tab = tab;
                         if tab == NavTab::Poster {
                             self.request_studio_refresh(self.poster_tex.is_none(), ctx);
-                        }
-                        if tab == NavTab::Video {
-                            self.request_studio_refresh(false, ctx);
                         }
                         if tab == NavTab::Memory {
                             self.refresh_memory_snapshot();
@@ -566,7 +580,7 @@ impl TraceMemoNativeApp {
 impl eframe::App for TraceMemoNativeApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.poll_bg_events(ctx);
-        if !self.rendering_video && self.last_telemetry_at.elapsed() > Duration::from_secs(8) {
+        if self.last_telemetry_at.elapsed() > Duration::from_secs(8) {
             self.ram_stats = self.bridge.core.ram.telemetry();
             self.last_telemetry_at = Instant::now();
         }
@@ -734,24 +748,13 @@ impl eframe::App for TraceMemoNativeApp {
                             self.tab = NavTab::Poster;
                             self.request_studio_refresh(true, ctx);
                         }
-                        ChatViewAction::JumpToVideo => {
+                        ChatViewAction::JumpToAnnual => {
                             if let Some(ref cur) = self.active_session {
                                 if let Some(idx) = self.sessions.iter().position(|x| x.username == cur.username) {
-                                    self.poster_session_idx = idx;
+                                    self.annual_scope_idx = idx + 1;
                                 }
                             }
-                            self.request_studio_refresh(false, ctx);
-                            self.tab = NavTab::Video;
-                        }
-                        ChatViewAction::SendPhotoToVideo(path) => {
-                            if let Some(ref cur) = self.active_session {
-                                if let Some(idx) = self.sessions.iter().position(|x| x.username == cur.username) {
-                                    self.poster_session_idx = idx;
-                                }
-                            }
-                            self.video_pinned_photo = Some(path);
-                            self.request_studio_refresh(false, ctx);
-                            self.tab = NavTab::Video;
+                            self.tab = NavTab::Annual;
                         }
                         ChatViewAction::None => {}
                     }
@@ -809,32 +812,23 @@ impl eframe::App for TraceMemoNativeApp {
                         self.handle_studio_action(act, ctx);
                     });
                 }
-                NavTab::Video => {
+                NavTab::Annual => {
                     Frame::NONE.inner_margin(Margin::symmetric(24, 22)).show(ui, |ui| {
-                        let v_act = render_video_studio_view(
+                        let a_act = render_annual_view(
                             ui,
                             &pal,
                             &self.sessions,
-                            &mut self.poster_session_idx,
-                            &mut self.poster_session_search,
-                            &mut self.poster_cfg.time_scope,
-                            &mut self.poster_cfg.sample_msg_count,
-                            &self.poster_dossier,
-                            self.magpie.as_ref(),
-                            &mut self.selected_model,
-                            &self.comfy_status,
-                            &mut self.video_cfg,
-                            &mut self.video_narration_draft,
-                            &mut self.video_wan_prompt,
-                            self.video_pinned_photo.as_ref(),
-                            self.drafting_video_script,
-                            self.rendering_video,
-                            &self.video_progress,
-                            self.importing_history,
-                            &self.history_progress,
-                            self.last_video_path.as_ref(),
+                            &mut self.annual_year,
+                            &mut self.annual_scope_idx,
+                            &mut self.annual_theme,
+                            self.annual_generating,
+                            &self.annual_progress,
+                            self.annual_generating_ai,
+                            self.annual_report.as_ref(),
+                            self.annual_poster_tex.as_ref(),
+                            self.annual_saved_hint.as_deref(),
                         );
-                        self.handle_video_action(v_act, ctx);
+                        self.handle_annual_action(a_act, ctx);
                     });
                 }
                 NavTab::Memory => {
@@ -885,9 +879,8 @@ impl TraceMemoNativeApp {
                     self.bridge.spawn_ai_poster_summary(sess, self.poster_cfg.clone(), m, ctx.clone());
                 }
             }
-            StudioAction::JumpToVideoStudio => {
-                self.request_studio_refresh(false, ctx);
-                self.tab = NavTab::Video;
+            StudioAction::JumpToAnnualReport => {
+                self.tab = NavTab::Annual;
             }
             StudioAction::RenderPosterNow => self.request_studio_refresh(true, ctx),
             StudioAction::ExportPosterPng => {
@@ -996,71 +989,75 @@ impl TraceMemoNativeApp {
         }
     }
 
-    fn handle_video_action(&mut self, act: VideoViewAction, ctx: &egui::Context) {
+    fn handle_annual_action(&mut self, act: AnnualAction, ctx: &egui::Context) {
         match act {
-            VideoViewAction::None => {}
-            VideoViewAction::RefreshComfyStatus => {
-                self.bridge.spawn_probe_comfy(self.video_cfg.comfy_url.clone(), ctx.clone());
+            AnnualAction::None => {}
+            AnnualAction::GenerateReport => {
+                if self.annual_generating {
+                    return;
+                }
+                self.annual_generating = true;
+                self.annual_saved_hint = None;
+                self.annual_progress = format!("正在扫描 {} 年微信记录…", self.annual_year);
+                let target = if self.annual_scope_idx == 0 {
+                    None
+                } else {
+                    self.sessions.get(self.annual_scope_idx - 1).cloned()
+                };
+                self.bridge.spawn_generate_annual_report(
+                    self.annual_year,
+                    target,
+                    self.sessions.clone(),
+                    ctx.clone(),
+                );
             }
-            VideoViewAction::SelectSessionChanged => {
-                self.poster_cfg.save(&self.bridge.core.app_data_dir);
-                self.request_studio_refresh(false, ctx);
-            }
-            VideoViewAction::ImportHistory(all) => {
-                if self.importing_history { return; }
-                let session = self.sessions.get(self.poster_session_idx).cloned();
-                if !all && session.is_none() { return; }
-                self.importing_history = true;
-                self.history_progress = "正在读取微信历史分片…".into();
-                self.bridge.spawn_import_history(if all { None } else { session }, ctx.clone());
-            }
-            VideoViewAction::IndexVehiclePhotos => {
-                if self.importing_history || self.rendering_video { return; }
-                if let Some(session) = self.sessions.get(self.poster_session_idx).cloned() {
-                    self.importing_history = true;
-                    self.history_progress = "正在核验所选范围内的车源照片…".into();
-                    self.bridge.spawn_index_vehicle_photos(session, self.poster_cfg.clone(), ctx.clone());
+            AnnualAction::RenderPoster => {
+                if let Some(ref report) = self.annual_report {
+                    if let Ok(rp) = render_annual_poster(report, self.annual_theme) {
+                        self.annual_poster_png = rp.png_bytes;
+                        self.annual_poster_tex = Some(ctx.load_texture(
+                            "annual_poster_preview",
+                            rp.color_image,
+                            egui::TextureOptions::LINEAR,
+                        ));
+                    }
                 }
             }
-            VideoViewAction::SaveVideoConfig => {
-                self.video_cfg.save(&self.bridge.core.app_data_dir);
+            AnnualAction::ExportPosterPng => {
+                if !self.annual_poster_png.is_empty() {
+                    let out_dir = dirs::desktop_dir().unwrap_or_else(|| self.bridge.core.app_data_dir.clone());
+                    let file = out_dir.join(format!(
+                        "TraceMemo_年终总结_{}_{}.png",
+                        self.annual_year,
+                        chrono::Local::now().format("%Y%m%d_%H%M%S")
+                    ));
+                    if std::fs::write(&file, &self.annual_poster_png).is_ok() {
+                        self.annual_saved_hint = Some(file.to_string_lossy().to_string());
+                    }
+                }
             }
-            VideoViewAction::ClearPinnedPhoto => {
-                self.video_pinned_photo = None;
+            AnnualAction::ExportHtml => {
+                if let Some(ref report) = self.annual_report {
+                    let out_dir = dirs::desktop_dir().unwrap_or_else(|| self.bridge.core.app_data_dir.clone());
+                    let file = out_dir.join(format!(
+                        "TraceMemo_年终总结_{}_{}.html",
+                        report.year,
+                        chrono::Local::now().format("%Y%m%d_%H%M%S")
+                    ));
+                    if export_annual_html(report, &file).is_ok() {
+                        self.annual_saved_hint = Some(file.to_string_lossy().to_string());
+                    }
+                }
             }
-            VideoViewAction::DraftScriptWithMagpie => {
-                if let Some(sess) = self.sessions.get(self.poster_session_idx).cloned() {
-                    self.drafting_video_script = true;
+            AnnualAction::GenerateAiCommentary => {
+                if self.annual_generating_ai {
+                    return;
+                }
+                if let Some(ref report) = self.annual_report {
+                    self.annual_generating_ai = true;
                     let m = (!self.selected_model.is_empty()).then(|| self.selected_model.clone());
-                    self.bridge.spawn_draft_video_script(
-                        sess,
-                        self.poster_cfg.clone(),
-                        self.poster_summary_draft.clone(),
-                        m,
-                        ctx.clone(),
-                    );
+                    self.bridge.spawn_annual_ai_commentary(report.clone(), m, ctx.clone());
                 }
-            }
-            VideoViewAction::StartRenderVideo => {
-                self.video_cfg.save(&self.bridge.core.app_data_dir);
-                if let Some(sess) = self.sessions.get(self.poster_session_idx).cloned() {
-                    self.rendering_video = true;
-                    self.video_progress = "正在初始化视频合成任务...".into();
-                    let m = (!self.selected_model.is_empty()).then(|| self.selected_model.clone());
-                    self.bridge.spawn_render_group_video(
-                        sess,
-                        self.poster_cfg.clone(),
-                        self.video_cfg.clone(),
-                        self.video_narration_draft.clone(),
-                        self.video_wan_prompt.clone(),
-                        self.video_pinned_photo.clone(),
-                        m,
-                        ctx.clone(),
-                    );
-                }
-            }
-            VideoViewAction::OpenVideoFile(path) => {
-                let _ = std::process::Command::new("explorer").arg(&path).spawn();
             }
         }
     }

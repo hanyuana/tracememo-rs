@@ -19,7 +19,7 @@ pub enum StudioAction {
     SavePosterConfig,
     RenderPosterNow,
     ExportPosterPng,
-    JumpToVideoStudio,
+    JumpToAnnualReport,
     ApplyRamBudget(u64),
     TrimRamCache,
     ClearWorkingMemory,
@@ -289,7 +289,6 @@ pub fn render_poster_studio_view(
                         .selected_text(poster_cfg.preset.label())
                         .show_ui(ui, |ui| {
                             for p in [
-                                PosterPreset::CarAndDealSoul,
                                 PosterPreset::SoulfulDaily,
                                 PosterPreset::ProjectReview,
                                 PosterPreset::MarketIntel,
@@ -363,8 +362,8 @@ pub fn render_poster_studio_view(
                         if poster_tex.is_some() && primary_btn(ui, pal, "导出高清 PNG").clicked() {
                             act = StudioAction::ExportPosterPng;
                         }
-                        if subtle_btn(ui, pal, "🎬 转成短视频").clicked() {
-                            act = StudioAction::JumpToVideoStudio;
+                        if subtle_btn(ui, pal, "年终总结").clicked() {
+                            act = StudioAction::JumpToAnnualReport;
                         }
                     });
 

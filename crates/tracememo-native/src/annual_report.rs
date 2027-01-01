@@ -1,0 +1,718 @@
+use std::collections::HashMap;
+use std::fs;
+use std::path::Path;
+
+use anyhow::Result;
+use chrono::{Datelike, Local, TimeZone, Timelike};
+use tracememo_core::wcdb_ffi::WcdbConnection;
+use tracememo_core::{ParsedMessageBody, SessionSummary};
+
+use crate::group_intel::extract_top_keywords;
+use crate::poster::{render_svg_to_poster, RenderedPoster};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AnnualTheme {
+    MidnightStar,
+    PaperReceipt,
+    EmeraldFresh,
+}
+
+impl AnnualTheme {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::MidnightStar => "暗夜星光",
+            Self::PaperReceipt => "纸上往来 · 年度票据",
+            Self::EmeraldFresh => "清风翠竹",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct AnnualReport {
+    pub year: i32,
+    pub scope_title: String,
+    pub is_global: bool,
+    pub scanned_sessions: usize,
+    pub total_messages: usize,
+    pub sent_messages: usize,
+    pub received_messages: usize,
+    pub total_chars: usize,
+    pub active_days: usize,
+    pub monthly_counts: [usize; 12],
+    pub hourly_counts: [usize; 24],
+    pub night_owl_count: usize,
+    pub busiest_day: Option<(String, usize)>,
+    pub first_msg: Option<(String, String, String)>,
+    pub latest_night_msg: Option<(String, String, String)>,
+    /// (文字, 图片, 表情, 语音, 视频, 链接/其他)
+    pub type_counts: [usize; 6],
+    /// (名称, 总数, 我发/图片, 对方发)
+    pub top_rank: Vec<(String, usize, usize, usize)>,
+    pub top_keywords: Vec<(String, usize)>,
+    pub persona_title: String,
+    pub persona_desc: String,
+    pub ai_commentary: String,
+}
+
+impl AnnualReport {
+    pub fn format_for_llm(&self) -> String {
+        let peak_m = self
+            .monthly_counts
+            .iter()
+            .enumerate()
+            .max_by_key(|(_, &c)| c)
+            .map(|(i, c)| format!("{}月（{}条）", i + 1, c))
+            .unwrap_or_else(|| "-".into());
+        let peak_h = self
+            .hourly_counts
+            .iter()
+            .enumerate()
+            .max_by_key(|(_, &c)| c)
+            .map(|(h, c)| format!("{h:02}:00（{c}条）"))
+            .unwrap_or_else(|| "-".into());
+        let kws: Vec<String> = self
+            .top_keywords
+            .iter()
+            .take(12)
+            .map(|(w, c)| format!("{w}({c})"))
+            .collect();
+        let top5: Vec<String> = self
+            .top_rank
+            .iter()
+            .take(5)
+            .map(|(n, c, _, _)| format!("{n}({c}条)"))
+            .collect();
+        format!(
+            "年份：{} 年\n范围：{}\n总消息：{} 条（发出 {} / 收到 {}），总字数约 {} 字，活跃 {} 天\n\
+             最忙月份：{peak_m}；最活跃时段：{peak_h}；深夜（23:00-05:00）消息：{} 条\n\
+             单日峰值：{}\n年度人设：{}（{}）\n年度 Top 榜：{}\n年度热词：{}",
+            self.year,
+            self.scope_title,
+            self.total_messages,
+            self.sent_messages,
+            self.received_messages,
+            self.total_chars,
+            self.active_days,
+            self.night_owl_count,
+            self.busiest_day
+                .as_ref()
+                .map(|(d, c)| format!("{d}（{c}条）"))
+                .unwrap_or_else(|| "-".into()),
+            self.persona_title,
+            self.persona_desc,
+            top5.join("、"),
+            kws.join("、"),
+        )
+    }
+}
+
+/// 纯 Rust 低内存流式扫描：逐会话统计后立即释放消息向量，4GB 内存普通笔记本也可流畅跑完
+pub fn build_annual_report(
+    conn: &WcdbConnection,
+    year: i32,
+    target_session: Option<&SessionSummary>,
+    all_sessions: &[SessionSummary],
+    on_progress: impl Fn(String),
+) -> Result<AnnualReport> {
+    let start_ts = Local
+        .with_ymd_and_hms(year, 1, 1, 0, 0, 0)
+        .single()
+        .map(|d| d.timestamp())
+        .unwrap_or(0);
+    let end_ts = Local
+        .with_ymd_and_hms(year + 1, 1, 1, 0, 0, 0)
+        .single()
+        .map(|d| d.timestamp())
+        .unwrap_or(i64::MAX);
+
+    let (is_global, scope_title, targets): (bool, String, Vec<SessionSummary>) =
+        if let Some(s) = target_session {
+            (false, s.display_name.clone(), vec![s.clone()])
+        } else {
+            let list: Vec<SessionSummary> = all_sessions
+                .iter()
+                .filter(|s| {
+                    !s.username.starts_with("gh_")
+                        && !s.username.starts_with("weixin")
+                        && !s.username.contains("filehelper")
+                        && !s.username.contains("newsapp")
+                        && !s.username.contains("fmessage")
+                })
+                .take(65)
+                .cloned()
+                .collect();
+            (true, format!("{year} 个人微信年度报告"), list)
+        };
+
+    let mut report = AnnualReport {
+        year,
+        scope_title,
+        is_global,
+        scanned_sessions: targets.len(),
+        ..Default::default()
+    };
+
+    let mut day_counts: HashMap<String, usize> = HashMap::new();
+    let mut rank_map: HashMap<String, (usize, usize, usize)> = HashMap::new();
+    let mut sampled_texts: Vec<String> = Vec::new();
+    let mut first_ts = i64::MAX;
+    let mut latest_night_score: i32 = -1;
+
+    let per_session_limit = if is_global { 6000 } else { 30_000 };
+    let total_targets = targets.len().max(1);
+
+    for (idx, sess) in targets.iter().enumerate() {
+        if idx % 4 == 0 || !is_global {
+            on_progress(format!(
+                "正在扫描 {year} 年聊天记忆 ({}/{}) · {}…",
+                idx + 1,
+                total_targets,
+                trunc(&sess.display_name, 12)
+            ));
+        }
+        let msgs = conn
+            .fetch_messages_bounded(&sess.username, per_session_limit)
+            .unwrap_or_default();
+
+        for m in msgs {
+            if m.create_time < start_ts || m.create_time >= end_ts {
+                continue;
+            }
+            if m.message_type == 10000 || m.message_type == 10002 {
+                continue;
+            }
+            report.total_messages += 1;
+            if m.is_self {
+                report.sent_messages += 1;
+            } else {
+                report.received_messages += 1;
+            }
+
+            let rank_key = if is_global {
+                sess.display_name.clone()
+            } else if m.sender_name.trim().is_empty() {
+                if m.is_self { "我".into() } else { "对方".into() }
+            } else {
+                m.sender_name.clone()
+            };
+            let entry = rank_map.entry(rank_key.clone()).or_insert((0, 0, 0));
+            entry.0 += 1;
+            if m.is_self {
+                entry.1 += 1;
+            } else {
+                entry.2 += 1;
+            }
+
+            if let Some(dt) = Local.timestamp_opt(m.create_time, 0).single() {
+                let mi = (dt.month().saturating_sub(1) as usize).min(11);
+                let hi = (dt.hour() as usize).min(23);
+                report.monthly_counts[mi] += 1;
+                report.hourly_counts[hi] += 1;
+                let day_str = dt.format("%Y-%m-%d").to_string();
+                *day_counts.entry(day_str).or_insert(0) += 1;
+
+                let is_night = hi >= 23 || hi < 5;
+                if is_night {
+                    report.night_owl_count += 1;
+                }
+
+                if let ParsedMessageBody::Text { ref text } = m.parsed {
+                    let clean = text.trim();
+                    let char_cnt = clean.chars().count();
+                    report.total_chars += char_cnt;
+                    if m.create_time < first_ts && char_cnt >= 2 {
+                        first_ts = m.create_time;
+                        report.first_msg = Some((
+                            dt.format("%m月%d日 %H:%M").to_string(),
+                            rank_key.clone(),
+                            trunc(&clean.replace('\n', " "), 42),
+                        ));
+                    }
+                    if is_night && char_cnt >= 3 {
+                        // 越接近凌晨 04:59 分数越高（00:00=60..04:59=359, 23:00=0..59）
+                        let score = if hi < 5 {
+                            (hi as i32 + 1) * 60 + dt.minute() as i32
+                        } else {
+                            dt.minute() as i32
+                        };
+                        if score > latest_night_score {
+                            latest_night_score = score;
+                            report.latest_night_msg = Some((
+                                dt.format("%m月%d日 %H:%M").to_string(),
+                                rank_key.clone(),
+                                trunc(&clean.replace('\n', " "), 42),
+                            ));
+                        }
+                    }
+                    // 限制词频采样上限以控制内存 < 4MB
+                    if sampled_texts.len() < 8000 && char_cnt >= 3 && !clean.starts_with("http") {
+                        sampled_texts.push(clean.chars().take(80).collect());
+                    }
+                }
+            }
+
+            match m.parsed {
+                ParsedMessageBody::Text { .. } => report.type_counts[0] += 1,
+                ParsedMessageBody::Image { .. } => report.type_counts[1] += 1,
+                ParsedMessageBody::Sticker { .. } => report.type_counts[2] += 1,
+                ParsedMessageBody::Voice { .. } => report.type_counts[3] += 1,
+                ParsedMessageBody::Video { .. } => report.type_counts[4] += 1,
+                _ => report.type_counts[5] += 1,
+            }
+        }
+    }
+
+    report.active_days = day_counts.len();
+    report.busiest_day = day_counts
+        .into_iter()
+        .max_by_key(|(_, c)| *c);
+
+    let mut ranked: Vec<(String, usize, usize, usize)> = rank_map
+        .into_iter()
+        .map(|(k, (t, s, r))| (k, t, s, r))
+        .collect();
+    ranked.sort_by(|a, b| b.1.cmp(&a.1));
+    ranked.truncate(10);
+    report.top_rank = ranked;
+
+    on_progress("正在提炼年度高频热词与人设…".into());
+    let refs: Vec<&str> = sampled_texts.iter().map(String::as_str).collect();
+    report.top_keywords = extract_top_keywords(&refs, 18);
+
+    let (ptitle, pdesc) = compute_persona(&report);
+    report.persona_title = ptitle;
+    report.persona_desc = pdesc;
+
+    Ok(report)
+}
+
+fn compute_persona(r: &AnnualReport) -> (String, String) {
+    if r.total_messages == 0 {
+        return (
+            "静谧观察者".into(),
+            "这一年留白很多，或许更多故事发生在线下相见里。".into(),
+        );
+    }
+    let night_ratio = r.night_owl_count as f32 / r.total_messages.max(1) as f32;
+    let sticker_ratio = r.type_counts[2] as f32 / r.total_messages.max(1) as f32;
+    let morning_cnt: usize = r.hourly_counts[6..10].iter().sum();
+    let morning_ratio = morning_cnt as f32 / r.total_messages.max(1) as f32;
+
+    if night_ratio >= 0.16 {
+        (
+            "深夜灵魂捕手".into(),
+            format!("23 点后留下了 {} 条消息，夜色越深，思绪越亮。", r.night_owl_count),
+        )
+    } else if sticker_ratio >= 0.18 {
+        (
+            "表情包哲学家".into(),
+            format!("全年甩出 {} 张表情包，能用图表达的绝不多打字。", r.type_counts[2]),
+        )
+    } else if morning_ratio >= 0.20 {
+        (
+            "清晨元气派".into(),
+            "6 点到 10 点灵感最旺，总是早早开启一天的联络。".into(),
+        )
+    } else if r.total_messages >= 20_000 {
+        (
+            "高能社交枢纽".into(),
+            format!("全年 {} 条消息穿梭指尖，每一天都热气腾腾。", r.total_messages),
+        )
+    } else {
+        (
+            "温暖时光记录者".into(),
+            format!("在 {} 个活跃日子里，用 {} 字写下这一年的注脚。", r.active_days, r.total_chars),
+        )
+    }
+}
+
+/// 纯 Rust 渲染高颜值年度总结长图海报（支持 3 款开源社区爆款风格）
+pub fn render_annual_poster(report: &AnnualReport, theme: AnnualTheme) -> Result<RenderedPoster> {
+    let w = 760u32;
+    let (bg, card_bg, card_stroke, hero_g1, hero_g2, title_c, text_c, muted_c, accent_c, accent_soft) =
+        match theme {
+            AnnualTheme::MidnightStar => (
+                "#0B1120", "#111B2E", "#1E293B", "#1E3A8A", "#0F172A",
+                "#F8FAFC", "#E2E8F0", "#94A3B8", "#F59E0B", "#261E14",
+            ),
+            AnnualTheme::PaperReceipt => (
+                "#F5EFE6", "#FFFDF9", "#E6DCCB", "#2C241E", "#4A3B31",
+                "#29211B", "#3B312A", "#857566", "#B45309", "#FEF3C7",
+            ),
+            AnnualTheme::EmeraldFresh => (
+                "#F1F5F9", "#FFFFFF", "#E2E8F0", "#064E3B", "#047857",
+                "#0F172A", "#1E293B", "#64748B", "#059669", "#ECFDF5",
+            ),
+        };
+
+    let mut y = 308u32;
+    let mut blocks = String::new();
+
+    // 1) 12 个月活跃柱状图
+    let max_m = report.monthly_counts.iter().copied().max().unwrap_or(1).max(1);
+    let mut m_bars = String::new();
+    for (i, &cnt) in report.monthly_counts.iter().enumerate() {
+        let bx = 56 + (i as u32) * 54;
+        let bh = ((cnt as f32 / max_m as f32) * 105.0).round().max(4.0) as u32;
+        let by = y + 162 - bh;
+        m_bars.push_str(&format!(
+            r#"<rect x="{bx}" y="{by}" width="28" height="{bh}" rx="6" fill="{accent_c}" fill-opacity="0.88"/>
+            <text x="{}" y="{}" text-anchor="middle" font-size="11" fill="{muted_c}">{}月</text>"#,
+            bx + 14,
+            y + 182,
+            i + 1
+        ));
+    }
+    blocks.push_str(&format!(
+        r#"<rect x="28" y="{y}" width="704" height="200" rx="18" fill="{card_bg}" stroke="{card_stroke}"/>
+        <text x="54" y="{}" font-size="17" fill="{title_c}" font-weight="bold">全年 12 个月聊天节奏</text>
+        {m_bars}"#,
+        y + 34
+    ));
+    y += 216;
+
+    // 2) 24 小时作息分布
+    let max_h = report.hourly_counts.iter().copied().max().unwrap_or(1).max(1);
+    let mut h_bars = String::new();
+    for (h, &cnt) in report.hourly_counts.iter().enumerate() {
+        let bx = 52 + (h as u32) * 27;
+        let bh = ((cnt as f32 / max_h as f32) * 78.0).round().max(3.0) as u32;
+        let by = y + 134 - bh;
+        let col = if h >= 23 || h < 5 { "#818CF8" } else { accent_c };
+        h_bars.push_str(&format!(
+            r#"<rect x="{bx}" y="{by}" width="18" height="{bh}" rx="4" fill="{col}" fill-opacity="0.85"/>"#
+        ));
+        if h % 4 == 0 {
+            h_bars.push_str(&format!(
+                r#"<text x="{}" y="{}" text-anchor="middle" font-size="11" fill="{muted_c}">{h:02}时</text>"#,
+                bx + 9,
+                y + 154
+            ));
+        }
+    }
+    blocks.push_str(&format!(
+        r#"<rect x="28" y="{y}" width="704" height="172" rx="18" fill="{card_bg}" stroke="{card_stroke}"/>
+        <text x="54" y="{}" font-size="17" fill="{title_c}" font-weight="bold">24 小时作息分布（深夜 {} 条）</text>
+        {h_bars}"#,
+        y + 34,
+        report.night_owl_count
+    ));
+    y += 188;
+
+    // 3) 年度 Top 5 排行榜
+    if !report.top_rank.is_empty() {
+        let top5 = &report.top_rank[..report.top_rank.len().min(5)];
+        let rh = 66 + (top5.len() as u32) * 40;
+        let max_r = top5.first().map(|x| x.1).unwrap_or(1).max(1);
+        let mut r_svg = String::new();
+        for (i, (name, cnt, _, _)) in top5.iter().enumerate() {
+            let ry = y + 54 + (i as u32) * 40;
+            let bw = ((*cnt as f32 / max_r as f32) * 320.0).round().max(16.0) as u32;
+            r_svg.push_str(&format!(
+                r#"<text x="54" y="{}" font-size="14" fill="{text_c}" font-weight="bold">{}. {}</text>
+                <rect x="240" y="{ry}" width="320" height="14" rx="7" fill="{card_stroke}"/>
+                <rect x="240" y="{ry}" width="{bw}" height="14" rx="7" fill="{accent_c}"/>
+                <text x="576" y="{}" font-size="13.5" fill="{accent_c}" font-weight="bold">{cnt} 条</text>"#,
+                ry + 12,
+                i + 1,
+                esc_xml(&trunc(name, 10)),
+                ry + 12
+            ));
+        }
+        let rtitle = if report.is_global {
+            "年度最常联系 Top 5"
+        } else {
+            "年度活跃发言 Top 5"
+        };
+        blocks.push_str(&format!(
+            r#"<rect x="28" y="{y}" width="704" height="{rh}" rx="18" fill="{card_bg}" stroke="{card_stroke}"/>
+            <text x="54" y="{}" font-size="17" fill="{title_c}" font-weight="bold">{rtitle}</text>{r_svg}"#,
+            y + 34
+        ));
+        y += rh + 16;
+    }
+
+    // 4) 年度高频热词标签
+    if !report.top_keywords.is_empty() {
+        let mut pills = String::new();
+        let mut px = 54u32;
+        let mut py = y + 52;
+        for (word, cnt) in report.top_keywords.iter().take(12) {
+            let label = format!("{word} · {cnt}");
+            let pw = (label.chars().count() as u32) * 13 + 26;
+            if px + pw > 704 {
+                px = 54;
+                py += 36;
+            }
+            pills.push_str(&format!(
+                r#"<rect x="{px}" y="{py}" width="{pw}" height="28" rx="14" fill="{accent_soft}"/>
+                <text x="{}" y="{}" text-anchor="middle" font-size="13" fill="{accent_c}" font-weight="bold">{}</text>"#,
+                px + pw / 2,
+                py + 19,
+                esc_xml(&label)
+            ));
+            px += pw + 10;
+        }
+        let kh = (py - y) + 46;
+        blocks.push_str(&format!(
+            r#"<rect x="28" y="{y}" width="704" height="{kh}" rx="18" fill="{card_bg}" stroke="{card_stroke}"/>
+            <text x="54" y="{}" font-size="17" fill="{title_c}" font-weight="bold">年度高频热词</text>{pills}"#,
+            y + 34
+        ));
+        y += kh + 16;
+    }
+
+    // 5) 时光印记（最忙一天 / 深夜最晚一条 / AI 寄语）
+    let mut mem_lines: Vec<String> = Vec::new();
+    if let Some((day, c)) = &report.busiest_day {
+        mem_lines.push(format!("最热闹的一天：{day}，共聊了 {c} 条消息"));
+    }
+    if let Some((t, who, txt)) = &report.first_msg {
+        mem_lines.push(format!("新年第一句话（{t} · {}）：{}", trunc(who, 8), txt));
+    }
+    if let Some((t, who, txt)) = &report.latest_night_msg {
+        mem_lines.push(format!("最晚的深夜记忆（{t} · {}）：{}", trunc(who, 8), txt));
+    }
+    if !report.ai_commentary.trim().is_empty() {
+        for part in wrap_text(&report.ai_commentary, 38) {
+            mem_lines.push(part);
+        }
+    }
+    if !mem_lines.is_empty() {
+        let wrapped: Vec<String> = mem_lines
+            .iter()
+            .flat_map(|s| wrap_text(s, 40))
+            .collect();
+        let mh = 64 + (wrapped.len() as u32) * 28;
+        let mut msvg = String::new();
+        for (i, line) in wrapped.iter().enumerate() {
+            msvg.push_str(&format!(
+                r#"<text x="54" y="{}" font-size="14" fill="{text_c}">{}</text>"#,
+                y + 62 + (i as u32) * 28,
+                esc_xml(line)
+            ));
+        }
+        blocks.push_str(&format!(
+            r#"<rect x="28" y="{y}" width="704" height="{mh}" rx="18" fill="{card_bg}" stroke="{card_stroke}"/>
+            <text x="54" y="{}" font-size="17" fill="{title_c}" font-weight="bold">年度时光印记</text>{msvg}"#,
+            y + 34
+        ));
+        y += mh + 16;
+    }
+
+    let total_h = y + 40;
+    let svg = format!(
+        r##"<svg xmlns="http://www.w3.org/2000/svg" width="{w}" height="{total_h}" viewBox="0 0 {w} {total_h}" font-family="Microsoft YaHei, SimHei, sans-serif">
+  <defs>
+    <linearGradient id="annualHero" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="{hero_g1}"/><stop offset="100%" stop-color="{hero_g2}"/>
+    </linearGradient>
+  </defs>
+  <rect width="{w}" height="{total_h}" fill="{bg}"/>
+  <rect x="28" y="24" width="704" height="176" rx="22" fill="url(#annualHero)"/>
+  <text x="56" y="64" font-size="14" fill="#FDE68A" font-weight="bold">TRACEMEMO · {} 年度记忆档案</text>
+  <text x="56" y="112" font-size="28" fill="#FFFFFF" font-weight="bold">{}</text>
+  <text x="56" y="150" font-size="16" fill="#E2E8F0">年度称号：「{}」 · {}</text>
+  <text x="56" y="178" font-size="12.5" fill="#CBD5E1">纯 Rust 本地离线生成 · 隐私零上传</text>
+  <rect x="28" y="214" width="166" height="78" rx="14" fill="{card_bg}" stroke="{card_stroke}"/>
+  <text x="46" y="240" font-size="12" fill="{muted_c}">全年总消息</text>
+  <text x="46" y="272" font-size="23" fill="{title_c}" font-weight="bold">{}</text>
+  <rect x="207" y="214" width="166" height="78" rx="14" fill="{card_bg}" stroke="{card_stroke}"/>
+  <text x="225" y="240" font-size="12" fill="{muted_c}">累计总字数</text>
+  <text x="225" y="272" font-size="23" fill="{accent_c}" font-weight="bold">{}</text>
+  <rect x="386" y="214" width="166" height="78" rx="14" fill="{card_bg}" stroke="{card_stroke}"/>
+  <text x="404" y="240" font-size="12" fill="{muted_c}">活跃天数</text>
+  <text x="404" y="272" font-size="23" fill="{title_c}" font-weight="bold">{} 天</text>
+  <rect x="565" y="214" width="167" height="78" rx="14" fill="{card_bg}" stroke="{card_stroke}"/>
+  <text x="583" y="240" font-size="12" fill="{muted_c}">发出 / 收到</text>
+  <text x="583" y="272" font-size="18" fill="{accent_c}" font-weight="bold">{} / {}</text>
+  {blocks}
+  <text x="380" y="{}" text-anchor="middle" font-size="12" fill="{muted_c}">迹忆 TraceMemo-RS · 轻量纯 Rust 本地版</text>
+</svg>"##,
+        report.year,
+        esc_xml(&trunc(&report.scope_title, 22)),
+        esc_xml(&report.persona_title),
+        esc_xml(&trunc(&report.persona_desc, 26)),
+        report.total_messages,
+        format_wan(report.total_chars),
+        report.active_days,
+        report.sent_messages,
+        report.received_messages,
+        total_h - 14
+    );
+
+    render_svg_to_poster(&svg, w, total_h)
+}
+
+/// 导出单文件离线交互 HTML 年终报告（无任何外部 CDN 依赖，双击即看）
+pub fn export_annual_html(report: &AnnualReport, out_path: &Path) -> Result<()> {
+    let max_m = report.monthly_counts.iter().copied().max().unwrap_or(1).max(1);
+    let m_bars: String = report
+        .monthly_counts
+        .iter()
+        .enumerate()
+        .map(|(i, &c)| {
+            let pct = (c as f32 / max_m as f32 * 100.0).max(3.0);
+            format!(
+                "<div class='bar-col'><div class='bar' style='height:{pct:.1}%' title='{}月: {c}条'></div><span>{}月</span></div>",
+                i + 1,
+                i + 1
+            )
+        })
+        .collect();
+
+    let rank_rows: String = report
+        .top_rank
+        .iter()
+        .enumerate()
+        .map(|(i, (n, c, s, r))| {
+            format!(
+                "<tr><td>#{}</td><td>{}</td><td><b>{c}</b></td><td>{s} / {r}</td></tr>",
+                i + 1,
+                esc_xml(n)
+            )
+        })
+        .collect();
+
+    let kws_html: String = report
+        .top_keywords
+        .iter()
+        .map(|(w, c)| format!("<span class='tag'>{} <em>{c}</em></span>", esc_xml(w)))
+        .collect();
+
+    let ai_block = if report.ai_commentary.trim().is_empty() {
+        String::new()
+    } else {
+        format!(
+            "<section class='card'><h2>AI 年度寄语</h2><p class='ai-txt'>{}</p></section>",
+            esc_xml(&report.ai_commentary).replace('\n', "<br/>")
+        )
+    };
+
+    let html = format!(
+        r#"<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>{year} 微信年终总结 · {title}</title>
+<style>
+body{{margin:0;background:#0b1120;color:#e2e8f0;font-family:"Microsoft YaHei",system-ui,sans-serif;line-height:1.6}}
+.wrap{{max-width:780px;margin:0 auto;padding:28px 18px 60px}}
+.hero{{background:linear-gradient(135deg,#1e3a8a,#065f46);border-radius:20px;padding:30px;margin-bottom:18px}}
+.hero h1{{margin:8px 0;font-size:28px;color:#fff}}.badge{{color:#fde68a;font-weight:700;font-size:13px}}
+.grid{{display:grid;grid-template-columns:repeat(4,1fr);gap:12px;margin-bottom:18px}}
+.kpi{{background:#111b2e;border:1px solid #1e293b;border-radius:14px;padding:16px}}
+.kpi small{{color:#94a3b8;display:block}}.kpi b{{font-size:22px;color:#f8fafc}}
+.card{{background:#111b2e;border:1px solid #1e293b;border-radius:16px;padding:20px;margin-bottom:16px}}
+.card h2{{margin:0 0 14px;font-size:17px;color:#f8fafc}}
+.bars{{display:flex;align-items:flex-end;gap:8px;height:140px;padding-top:12px}}
+.bar-col{{flex:1;display:flex;flex-direction:column;align-items:center;height:100%;justify-content:flex-end}}
+.bar{{width:100%;background:linear-gradient(180deg,#f59e0b,#10b981);border-radius:6px 6px 2px 2px}}
+.bar-col span{{font-size:11px;color:#94a3b8;margin-top:6px}}
+table{{width:100%;border-collapse:collapse}}td,th{{padding:8px;border-bottom:1px solid #1e293b;text-align:left;font-size:14px}}
+.tag{{display:inline-block;background:#1e293b;color:#fde68a;padding:5px 12px;border-radius:99px;margin:4px;font-size:13px}}
+.tag em{{font-style:normal;color:#94a3b8;margin-left:4px}}.ai-txt{{color:#f1f5f9;font-size:15px}}
+</style></head><body><div class="wrap">
+<div class="hero"><div class="badge">TRACEMEMO · {year} 年度记忆档案</div><h1>{title}</h1>
+<div>年度称号：<b>「{persona}」</b> — {pdesc}</div></div>
+<div class="grid">
+  <div class="kpi"><small>全年总消息</small><b>{total}</b></div>
+  <div class="kpi"><small>累计总字数</small><b>{chars}</b></div>
+  <div class="kpi"><small>活跃天数</small><b>{days} 天</b></div>
+  <div class="kpi"><small>深夜消息</small><b>{night} 条</b></div>
+</div>
+<section class="card"><h2>全年 12 个月活跃走势</h2><div class="bars">{m_bars}</div></section>
+<section class="card"><h2>年度高频热词</h2><div>{kws_html}</div></section>
+<section class="card"><h2>年度排行榜</h2><table><tr><th>排名</th><th>对象</th><th>总消息</th><th>发出 / 收到</th></tr>{rank_rows}</table></section>
+{ai_block}
+</div></body></html>"#,
+        year = report.year,
+        title = esc_xml(&report.scope_title),
+        persona = esc_xml(&report.persona_title),
+        pdesc = esc_xml(&report.persona_desc),
+        total = report.total_messages,
+        chars = format_wan(report.total_chars),
+        days = report.active_days,
+        night = report.night_owl_count,
+    );
+    fs::write(out_path, html)?;
+    Ok(())
+}
+
+fn format_wan(n: usize) -> String {
+    if n >= 10_000 {
+        format!("{:.1}万", n as f64 / 10_000.0)
+    } else {
+        n.to_string()
+    }
+}
+
+fn trunc(s: &str, max_chars: usize) -> String {
+    let mut out: String = s.chars().take(max_chars).collect();
+    if s.chars().count() > max_chars {
+        out.push('…');
+    }
+    out
+}
+
+fn esc_xml(s: &str) -> String {
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+        .replace('\'', "&apos;")
+}
+
+fn wrap_text(s: &str, max_chars: usize) -> Vec<String> {
+    let mut lines = Vec::new();
+    let mut cur = String::new();
+    for ch in s.chars() {
+        if ch == '\n' {
+            if !cur.is_empty() {
+                lines.push(std::mem::take(&mut cur));
+            }
+            continue;
+        }
+        cur.push(ch);
+        if cur.chars().count() >= max_chars {
+            lines.push(std::mem::take(&mut cur));
+        }
+    }
+    if !cur.is_empty() {
+        lines.push(cur);
+    }
+    lines
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_annual_poster_and_html_render() {
+        let mut r = AnnualReport {
+            year: 2026,
+            scope_title: "2026 个人微信年度报告".into(),
+            is_global: true,
+            scanned_sessions: 30,
+            total_messages: 18520,
+            sent_messages: 8420,
+            received_messages: 10100,
+            total_chars: 245_800,
+            active_days: 342,
+            night_owl_count: 1420,
+            busiest_day: Some(("2026-10-01".into(), 512)),
+            top_rank: vec![("家人群".into(), 4200, 1800, 2400)],
+            top_keywords: vec![("周末".into(), 120), ("旅行".into(), 88)],
+            persona_title: "温暖时光记录者".into(),
+            persona_desc: "在 342 个活跃日子里写下注脚".into(),
+            ..Default::default()
+        };
+        r.monthly_counts = [1200, 1500, 1100, 1400, 1800, 1600, 1900, 2100, 1500, 1700, 1400, 1320];
+        r.hourly_counts[22] = 900;
+        let poster = render_annual_poster(&r, AnnualTheme::PaperReceipt).unwrap();
+        assert!(poster.width == 760 && poster.height > 600 && !poster.png_bytes.is_empty());
+        let tmp = std::env::temp_dir().join("tracememo_annual_test.html");
+        export_annual_html(&r, &tmp).unwrap();
+        let html = fs::read_to_string(&tmp).unwrap();
+        assert!(html.contains("2026 个人微信年度报告"));
+        let _ = fs::remove_file(tmp);
+    }
+}

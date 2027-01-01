@@ -45,11 +45,10 @@ pub enum ChatViewAction {
         msg: ChatMessage,
         path: PathBuf,
     },
-    SendPhotoToVideo(PathBuf),
     RunSearch,
     ClearSearch,
     JumpToPoster,
-    JumpToVideo,
+    JumpToAnnual,
 }
 
 pub fn render_chat_archive_view(
@@ -239,8 +238,8 @@ pub fn render_chat_archive_view(
                                 if primary_btn(ui, pal, "日报海报").clicked() {
                                     action = ChatViewAction::JumpToPoster;
                                 }
-                                if subtle_btn(ui, pal, "🎬 生成视频").clicked() {
-                                    action = ChatViewAction::JumpToVideo;
+                                if subtle_btn(ui, pal, "年终总结").clicked() {
+                                    action = ChatViewAction::JumpToAnnual;
                                 }
                                 ui.menu_button(RichText::new("导出记录").size(12.5).color(pal.text_primary), |ui| {
                                     if ui.button("导出离线精美 HTML 网页").clicked() {
@@ -484,10 +483,6 @@ fn render_media_card(
                     .map(|e| e.eq_ignore_ascii_case("mp4"))
                     .unwrap_or(false);
                 resp.context_menu(|ui| {
-                    if ui.button(if is_mp4 { "🎬 用此群原片直接出视频" } else { "🎬 发送此图到 ComfyUI 图生视频工坊" }).clicked() {
-                        *action = ChatViewAction::SendPhotoToVideo(full_path.clone());
-                        ui.close_menu();
-                    }
                     if !is_mp4 && ui.button("提取图中文字（本机离线 OCR 并入库检索）").clicked() {
                         *action = ChatViewAction::RequestImageOcr {
                             key: key.clone(),

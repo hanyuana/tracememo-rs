@@ -1,0 +1,306 @@
+use eframe::egui::{
+    self, Align, Color32, CornerRadius, Frame, Layout, Margin, Rect, RichText, ScrollArea, Stroke,
+    TextureHandle, Ui, Vec2,
+};
+use tracememo_core::SessionSummary;
+
+use crate::annual_report::{AnnualReport, AnnualTheme};
+use crate::icons::{draw_icon, Icon};
+use crate::theme::{card_frame, pill_tag, primary_btn, subtle_btn, Palette};
+
+pub enum AnnualAction {
+    None,
+    GenerateReport,
+    RenderPoster,
+    ExportPosterPng,
+    ExportHtml,
+    GenerateAiCommentary,
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn render_annual_view(
+    ui: &mut Ui,
+    pal: &Palette,
+    sessions: &[SessionSummary],
+    selected_year: &mut i32,
+    selected_scope_idx: &mut usize, // 0 = 全账号个人年度报告, >=1 = 具体会话 sessions[idx-1]
+    theme: &mut AnnualTheme,
+    generating: bool,
+    progress_text: &str,
+    generating_ai: bool,
+    report: Option<&AnnualReport>,
+    poster_tex: Option<&TextureHandle>,
+    saved_hint: Option<&str>,
+) -> AnnualAction {
+    let mut act = AnnualAction::None;
+
+    ui.columns(2, |cols| {
+        // 左栏：配置与可视化数据面板
+        ScrollArea::vertical()
+            .id_salt("annual_left_scroll")
+            .auto_shrink([false, false])
+            .show(&mut cols[0], |ui| {
+                card_frame(pal).show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        draw_icon(ui, Icon::Sparkle, 20.0, pal.accent);
+                        ui.label(
+                            RichText::new("微信年终总结 · 年度记忆报告")
+                                .size(18.0)
+                                .color(pal.text_primary)
+                                .strong(),
+                        );
+                        pill_tag(ui, "纯 Rust 本地离线", pal.accent_soft, pal.accent);
+                    });
+                    ui.add_space(10.0);
+
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new("年份:").size(13.0).color(pal.text_secondary));
+                        egui::ComboBox::from_id_salt("annual_year_combo")
+                            .width(92.0)
+                            .selected_text(format!("{selected_year} 年"))
+                            .show_ui(ui, |ui| {
+                                for y in (2023..=2027).rev() {
+                                    ui.selectable_value(selected_year, y, format!("{y} 年"));
+                                }
+                            });
+
+                        ui.add_space(8.0);
+                        ui.label(RichText::new("统计范围:").size(13.0).color(pal.text_secondary));
+                        let scope_label = if *selected_scope_idx == 0 {
+                            "全账号个人年度报告".to_string()
+                        } else {
+                            sessions
+                                .get(*selected_scope_idx - 1)
+                                .map(|s| s.display_name.clone())
+                                .unwrap_or_else(|| "全账号个人年度报告".to_string())
+                        };
+                        egui::ComboBox::from_id_salt("annual_scope_combo")
+                            .width(210.0)
+                            .selected_text(scope_label)
+                            .show_ui(ui, |ui| {
+                                ui.selectable_value(selected_scope_idx, 0, "全账号个人年度报告（跨全部聊天）");
+                                for (i, s) in sessions.iter().take(60).enumerate() {
+                                    ui.selectable_value(selected_scope_idx, i + 1, &s.display_name);
+                                }
+                            });
+                    });
+
+                    ui.add_space(10.0);
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new("海报主题:").size(13.0).color(pal.text_secondary));
+                        for t in [
+                            AnnualTheme::MidnightStar,
+                            AnnualTheme::PaperReceipt,
+                            AnnualTheme::EmeraldFresh,
+                        ] {
+                            if ui.selectable_label(*theme == t, t.label()).clicked() {
+                                *theme = t;
+                                if report.is_some() {
+                                    act = AnnualAction::RenderPoster;
+                                }
+                            }
+                        }
+                    });
+
+                    ui.add_space(12.0);
+                    ui.horizontal_wrapped(|ui| {
+                        ui.add_enabled_ui(!generating, |ui| {
+                            if primary_btn(
+                                ui,
+                                pal,
+                                if generating { "正在扫描统计..." } else { "生成年终总结" },
+                            )
+                            .clicked()
+                            {
+                                act = AnnualAction::GenerateReport;
+                            }
+                        });
+                        if report.is_some() {
+                            ui.add_enabled_ui(!generating_ai, |ui| {
+                                if subtle_btn(
+                                    ui,
+                                    pal,
+                                    if generating_ai { "AI 撰写中..." } else { "AI 润色年度寄语" },
+                                )
+                                .clicked()
+                                {
+                                    act = AnnualAction::GenerateAiCommentary;
+                                }
+                            });
+                            if subtle_btn(ui, pal, "导出长图 PNG").clicked() {
+                                act = AnnualAction::ExportPosterPng;
+                            }
+                            if subtle_btn(ui, pal, "导出离线 HTML").clicked() {
+                                act = AnnualAction::ExportHtml;
+                            }
+                        }
+                    });
+
+                    if !progress_text.is_empty() {
+                        ui.add_space(8.0);
+                        ui.label(RichText::new(progress_text).size(12.0).color(pal.accent));
+                    }
+                    if let Some(hint) = saved_hint {
+                        ui.add_space(6.0);
+                        pill_tag(ui, &format!("已保存：{hint}"), pal.accent_soft, pal.accent);
+                    }
+                });
+
+                if let Some(r) = report {
+                    ui.add_space(12.0);
+                    // 核心数据 4 宫格
+                    ui.columns(4, |c| {
+                        mini_kpi(&mut c[0], pal, "全年消息", &format!("{}", r.total_messages));
+                        mini_kpi(&mut c[1], pal, "累计字数", &format!("{}", r.total_chars));
+                        mini_kpi(&mut c[2], pal, "活跃天数", &format!("{} 天", r.active_days));
+                        mini_kpi(&mut c[3], pal, "深夜消息", &format!("{} 条", r.night_owl_count));
+                    });
+
+                    ui.add_space(12.0);
+                    card_frame(pal).show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            pill_tag(ui, &format!("年度称号 · {}", r.persona_title), pal.ai_soft, pal.ai_indigo);
+                            ui.label(RichText::new(&r.persona_desc).size(13.0).color(pal.text_secondary));
+                        });
+                        if let Some((day, cnt)) = &r.busiest_day {
+                            ui.add_space(6.0);
+                            ui.label(
+                                RichText::new(format!("最热闹的一天：{day}（共 {cnt} 条消息）"))
+                                    .size(12.5)
+                                    .color(pal.text_primary),
+                            );
+                        }
+                        if let Some((t, who, txt)) = &r.latest_night_msg {
+                            ui.label(
+                                RichText::new(format!("最晚深夜记忆：{t} · {who}：{txt}"))
+                                    .size(12.5)
+                                    .color(pal.text_muted),
+                            );
+                        }
+                    });
+
+                    ui.add_space(12.0);
+                    card_frame(pal).show(ui, |ui| {
+                        ui.label(RichText::new("全年 12 个月活跃分布").size(14.0).color(pal.text_primary).strong());
+                        ui.add_space(6.0);
+                        draw_monthly_bars(ui, pal, &r.monthly_counts);
+                    });
+
+                    if !r.top_rank.is_empty() {
+                        ui.add_space(12.0);
+                        card_frame(pal).show(ui, |ui| {
+                            ui.label(
+                                RichText::new(if r.is_global { "年度最常联系 Top 8" } else { "年度活跃发言 Top 8" })
+                                    .size(14.0)
+                                    .color(pal.text_primary)
+                                    .strong(),
+                            );
+                            ui.add_space(6.0);
+                            let max_c = r.top_rank.first().map(|x| x.1).unwrap_or(1).max(1);
+                            for (i, (name, cnt, sent, recv)) in r.top_rank.iter().take(8).enumerate() {
+                                ui.horizontal(|ui| {
+                                    ui.label(RichText::new(format!("{}. {name}", i + 1)).size(12.5).color(pal.text_primary));
+                                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                        ui.label(
+                                            RichText::new(format!("{cnt} 条（发{sent}/收{recv}）"))
+                                                .size(12.0)
+                                                .color(pal.accent),
+                                        );
+                                    });
+                                });
+                                let frac = (*cnt as f32 / max_c as f32).clamp(0.03, 1.0);
+                                let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 6.0), egui::Sense::hover());
+                                ui.painter().rect_filled(rect, CornerRadius::same(3), pal.bg_subtle);
+                                let fill = Rect::from_min_size(rect.min, Vec2::new(rect.width() * frac, rect.height()));
+                                ui.painter().rect_filled(fill, CornerRadius::same(3), pal.accent);
+                                ui.add_space(4.0);
+                            }
+                        });
+                    }
+
+                    if !r.top_keywords.is_empty() {
+                        ui.add_space(12.0);
+                        card_frame(pal).show(ui, |ui| {
+                            ui.label(RichText::new("年度高频热词").size(14.0).color(pal.text_primary).strong());
+                            ui.add_space(6.0);
+                            ui.horizontal_wrapped(|ui| {
+                                for (w, c) in r.top_keywords.iter().take(18) {
+                                    pill_tag(ui, &format!("{w} · {c}"), pal.accent_soft, pal.accent);
+                                }
+                            });
+                        });
+                    }
+                }
+            });
+
+        // 右栏：长图海报实时预览
+        ScrollArea::vertical()
+            .id_salt("annual_right_scroll")
+            .auto_shrink([false, false])
+            .show(&mut cols[1], |ui| {
+                card_frame(pal).show(ui, |ui| {
+                    ui.label(RichText::new("年度总结长图预览").size(15.0).color(pal.text_primary).strong());
+                    ui.add_space(8.0);
+                    if let Some(tex) = poster_tex {
+                        let avail_w = ui.available_width().clamp(260.0, 520.0);
+                        let sz = tex.size_vec2();
+                        let h = avail_w * (sz.y / sz.x.max(1.0));
+                        ui.vertical_centered(|ui| {
+                            ui.image((tex.id(), Vec2::new(avail_w, h)));
+                        });
+                    } else {
+                        Frame::NONE
+                            .fill(pal.bg_subtle)
+                            .stroke(Stroke::new(1.0_f32, pal.hairline))
+                            .corner_radius(CornerRadius::same(12))
+                            .inner_margin(Margin::same(28))
+                            .show(ui, |ui| {
+                                ui.vertical_centered(|ui| {
+                                    ui.label(
+                                        RichText::new("点击左侧「生成年终总结」\n纯 Rust 秒级扫描全年微信记录并渲染长图海报")
+                                            .size(13.5)
+                                            .color(pal.text_muted),
+                                    );
+                                });
+                            });
+                    }
+                });
+            });
+    });
+
+    act
+}
+
+fn mini_kpi(ui: &mut Ui, pal: &Palette, label: &str, val: &str) {
+    Frame::NONE
+        .fill(pal.bg_card)
+        .stroke(Stroke::new(1.0_f32, pal.hairline))
+        .corner_radius(CornerRadius::same(12))
+        .inner_margin(Margin::symmetric(12, 10))
+        .show(ui, |ui| {
+            ui.label(RichText::new(label).size(11.5).color(pal.text_muted));
+            ui.label(RichText::new(val).size(17.0).color(pal.text_primary).strong());
+        });
+}
+
+fn draw_monthly_bars(ui: &mut Ui, pal: &Palette, counts: &[usize; 12]) {
+    let max_c = counts.iter().copied().max().unwrap_or(1).max(1);
+    let desired = Vec2::new(ui.available_width(), 96.0);
+    let (rect, _) = ui.allocate_exact_size(desired, egui::Sense::hover());
+    let p = ui.painter();
+    let step = rect.width() / 12.0;
+    for (i, &c) in counts.iter().enumerate() {
+        let h = ((c as f32 / max_c as f32) * 68.0).max(3.0);
+        let x = rect.min.x + i as f32 * step + step * 0.2;
+        let w = (step * 0.6).max(6.0);
+        let bar = Rect::from_min_size(egui::pos2(x, rect.max.y - 20.0 - h), Vec2::new(w, h));
+        p.rect_filled(bar, CornerRadius::same(3), pal.accent);
+        p.text(
+            egui::pos2(x + w * 0.5, rect.max.y - 8.0),
+            egui::Align2::CENTER_CENTER,
+            format!("{}月", i + 1),
+            egui::FontId::proportional(10.5),
+            Color32::from_gray(145),
+        );
+    }
+}
