@@ -181,6 +181,24 @@ impl AnnualTheme {
     }
 }
 
+/// 纯「我本人」发言画像（仅从 is_self == true 的记录统计，用于「自我深度剖析」）
+#[derive(Debug, Clone, Default)]
+pub struct SelfPortraitStats {
+    pub self_text_msgs: usize,
+    pub self_total_chars: usize,
+    pub avg_chars_per_msg: f32,
+    pub question_msgs: usize,
+    pub exclaim_msgs: usize,
+    pub self_night_msgs: usize,
+    pub self_stickers: usize,
+    /// 仅统计我自己说的话提取的高频口头禅
+    pub self_keywords: Vec<(String, usize)>,
+    /// 面对不同对象的话量与平均句长：(对象名, 我发条数, 平均字数)
+    pub peer_styles: Vec<(String, usize, f32)>,
+    /// 仅包含我本人发言的高信号原话切片
+    pub self_samples: Vec<String>,
+}
+
 /// 双人关系专属深度统计（仅「单个好友」模式自动激活）
 #[derive(Debug, Clone, Default)]
 pub struct DuoRelationStats {
@@ -234,9 +252,13 @@ pub struct AnnualReport {
     pub persona_desc: String,
     /// 单个好友模式下的双人关系专属统计
     pub duo: Option<DuoRelationStats>,
+    /// 纯「我本人」发言画像，用于深度自我剖析
+    pub self_portrait: SelfPortraitStats,
     /// 按时间轴打分采样的代表性真实原话，供 AI 深度分析使用
     pub ai_samples: Vec<String>,
     pub ai_commentary: String,
+    /// AI 深度自我剖析报告（独立于年度总结）
+    pub self_ai_analysis: String,
 }
 
 impl Default for AnnualReport {
@@ -269,8 +291,10 @@ impl Default for AnnualReport {
             persona_title: String::new(),
             persona_desc: String::new(),
             duo: None,
+            self_portrait: SelfPortraitStats::default(),
             ai_samples: Vec::new(),
             ai_commentary: String::new(),
+            self_ai_analysis: String::new(),
         }
     }
 }
@@ -371,6 +395,63 @@ impl AnnualReport {
             }
         }
         text
+    }
+
+    /// 专门打包「只属于我本人」的发言数据与原话切片，供 AI 做深度自我剖析
+    pub fn format_self_for_llm(&self) -> String {
+        let sp = &self.self_portrait;
+        let q_rate = sp.question_msgs as f32 / sp.self_text_msgs.max(1) as f32 * 100.0;
+        let e_rate = sp.exclaim_msgs as f32 / sp.self_text_msgs.max(1) as f32 * 100.0;
+        let sent_ratio = self.sent_messages as f32 / self.total_messages.max(1) as f32 * 100.0;
+        let kws: Vec<String> = sp
+            .self_keywords
+            .iter()
+            .take(20)
+            .map(|(w, c)| format!("{w}({c})"))
+            .collect();
+        let styles: Vec<String> = sp
+            .peer_styles
+            .iter()
+            .take(8)
+            .map(|(n, c, avg)| format!("{n}(我发{c}条, 均长{avg:.1}字)"))
+            .collect();
+        let mut out = format!(
+            "周期：{}（{}）\n\
+             【我本人的发言行为指纹】\n\
+             - 我共发出 {} 条消息（占总互动 {:.1}%），其中文字 {} 条、表情包 {} 张、深夜(23:00-05:00)主动发言 {} 条\n\
+             - 累计输出约 {} 字，平均每条文字 {:.1} 字\n\
+             - 提问倾向：{:.1}% 的发言含问号（{}条）；情绪外放度：{:.1}% 含感叹号（{}条）\n\
+             - 活跃 {} 天，最长连续聊天 {} 天，互动节奏：{}\n\
+             - 我自己的高频口头禅：{}\n\
+             - 面对不同人的表达切换（多面人格参考）：{}",
+            self.period_label,
+            self.scope_title,
+            self.sent_messages,
+            sent_ratio,
+            sp.self_text_msgs,
+            sp.self_stickers,
+            sp.self_night_msgs,
+            sp.self_total_chars,
+            sp.avg_chars_per_msg,
+            q_rate,
+            sp.question_msgs,
+            e_rate,
+            sp.exclaim_msgs,
+            self.active_days,
+            self.max_streak_days,
+            self.reciprocity_label,
+            if kws.is_empty() { "样本不足".into() } else { kws.join("、") },
+            if styles.is_empty() { "单会话模式".into() } else { styles.join("；") },
+        );
+        if !sp.self_samples.is_empty() {
+            out.push_str("\n\n【以下全部是「我本人亲口发出」的真实原话切片（不含他人发言）】：\n");
+            for s in &sp.self_samples {
+                out.push_str("- ");
+                out.push_str(s);
+                out.push('\n');
+            }
+        }
+        out
     }
 }
 
@@ -493,6 +574,10 @@ pub fn build_annual_report(
     let mut sampled_texts: Vec<String> = Vec::new();
     // 每月按信息密度打分保留高信号对话切片（拒绝「好的/收到」等口水废话）
     let mut monthly_samples: [Vec<(usize, String)>; 12] = Default::default();
+    // 纯「我本人」发言采样器（用于深度自我剖析，严格排除他人发言）
+    let mut self_sampled_texts: Vec<String> = Vec::new();
+    let mut self_monthly_samples: [Vec<(usize, String)>; 12] = Default::default();
+    let mut self_peer_chars: HashMap<String, (usize, usize)> = HashMap::new();
     let mut first_ts = i64::MAX;
     let mut latest_night_score: i32 = -1;
     // 双人关系追踪器（仅 SingleFriend 启用）
@@ -564,12 +649,64 @@ pub fn build_annual_report(
                 let is_night = hi >= 23 || hi < 5;
                 if is_night {
                     report.night_owl_count += 1;
+                    if m.is_self {
+                        report.self_portrait.self_night_msgs += 1;
+                    }
+                }
+                if m.is_self && matches!(m.parsed, ParsedMessageBody::Sticker { .. }) {
+                    report.self_portrait.self_stickers += 1;
                 }
 
                 if let ParsedMessageBody::Text { ref text } = m.parsed {
                     let clean = text.trim();
                     let char_cnt = clean.chars().count();
                     report.total_chars += char_cnt;
+                    if m.is_self && char_cnt >= 1 {
+                        report.self_portrait.self_text_msgs += 1;
+                        report.self_portrait.self_total_chars += char_cnt;
+                        if clean.contains('？') || clean.contains('?') {
+                            report.self_portrait.question_msgs += 1;
+                        }
+                        if clean.contains('！') || clean.contains('!') {
+                            report.self_portrait.exclaim_msgs += 1;
+                        }
+                        let pe = self_peer_chars.entry(sess.display_name.clone()).or_insert((0, 0));
+                        pe.0 += 1;
+                        pe.1 += char_cnt;
+                        if self_sampled_texts.len() < 6000 && char_cnt >= 2 && !clean.starts_with("http") {
+                            self_sampled_texts.push(clean.chars().take(80).collect());
+                        }
+                        if (10..=180).contains(&char_cnt)
+                            && !clean.starts_with("http")
+                            && !clean.contains("撤回了一条消息")
+                            && !clean.contains("拍了拍")
+                        {
+                            let mut sc = char_cnt.min(70);
+                            if is_night { sc += 25; }
+                            if clean.contains('我') || clean.contains("感觉") || clean.contains("觉得") || clean.contains('想') {
+                                sc += 18;
+                            }
+                            if clean.contains('？') || clean.contains('！') || clean.contains('，') {
+                                sc += 10;
+                            }
+                            let snippet = format!(
+                                "[{} → {}] {}",
+                                dt.format("%m-%d %H:%M"),
+                                trunc(&sess.display_name, 8),
+                                trunc(&clean.replace('\n', " "), 95)
+                            );
+                            let sb = &mut self_monthly_samples[mi];
+                            if sb.len() < 7 {
+                                sb.push((sc, snippet));
+                            } else if let Some((min_i, &(min_s, _))) =
+                                sb.iter().enumerate().min_by_key(|(_, x)| x.0)
+                            {
+                                if sc > min_s {
+                                    sb[min_i] = (sc, snippet);
+                                }
+                            }
+                        }
+                    }
                     if m.create_time < first_ts && char_cnt >= 2 {
                         first_ts = m.create_time;
                         report.first_msg = Some((
@@ -751,6 +888,28 @@ pub fn build_annual_report(
     on_progress("正在提炼年度高频热词与人设…".into());
     let refs: Vec<&str> = sampled_texts.iter().map(String::as_str).collect();
     report.top_keywords = extract_top_keywords(&refs, 18);
+
+    // 汇总纯「我本人」发言画像
+    if report.self_portrait.self_text_msgs > 0 {
+        report.self_portrait.avg_chars_per_msg =
+            report.self_portrait.self_total_chars as f32 / report.self_portrait.self_text_msgs as f32;
+    }
+    let self_refs: Vec<&str> = self_sampled_texts.iter().map(String::as_str).collect();
+    report.self_portrait.self_keywords = extract_top_keywords(&self_refs, 16);
+    let mut pstyles: Vec<(String, usize, f32)> = self_peer_chars
+        .into_iter()
+        .filter(|(_, (c, _))| *c >= 3)
+        .map(|(n, (c, ch))| (n, c, ch as f32 / c.max(1) as f32))
+        .collect();
+    pstyles.sort_by(|a, b| b.1.cmp(&a.1));
+    pstyles.truncate(8);
+    report.self_portrait.peer_styles = pstyles;
+    for mut bucket in self_monthly_samples {
+        bucket.sort_by(|a, b| b.0.cmp(&a.0));
+        for (_, s) in bucket {
+            report.self_portrait.self_samples.push(s);
+        }
+    }
 
     let (ptitle, pdesc) = compute_persona(&report);
     report.persona_title = ptitle;
@@ -1157,6 +1316,14 @@ pub fn export_annual_html(report: &AnnualReport, out_path: &Path) -> Result<()> 
             esc_xml(&report.ai_commentary).replace('\n', "<br/>")
         )
     };
+    let self_block = if report.self_ai_analysis.trim().is_empty() {
+        String::new()
+    } else {
+        format!(
+            "<section class='card'><h2>深度自我剖析 · 照见自己</h2><p class='ai-txt'>{}</p></section>",
+            esc_xml(&report.self_ai_analysis).replace('\n', "<br/>")
+        )
+    };
 
     let html = format!(
         r#"<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
@@ -1192,6 +1359,7 @@ table{{width:100%;border-collapse:collapse}}td,th{{padding:8px;border-bottom:1px
 <section class="card"><h2>年度高频热词</h2><div>{kws_html}</div></section>
 <section class="card"><h2>年度排行榜</h2><table><tr><th>排名</th><th>对象</th><th>总消息</th><th>发出 / 收到</th></tr>{rank_rows}</table></section>
 {ai_block}
+{self_block}
 </div></body></html>"#,
         year = report.year,
         title = esc_xml(&report.scope_title),

@@ -408,6 +408,18 @@ impl TraceMemoNativeApp {
                         Err(e) => self.toast = format!("AI 寄语生成失败: {e}"),
                     }
                 }
+                BgEvent::SelfAnalysisReady(res) => {
+                    self.annual_generating_ai = false;
+                    match res {
+                        Ok(text) => {
+                            if let Some(ref mut r) = self.annual_report {
+                                r.self_ai_analysis = text;
+                            }
+                            self.annual_progress = "深度自我剖析已生成（仅基于我本人发言记录）".into();
+                        }
+                        Err(e) => self.toast = format!("自我剖析生成失败: {e}"),
+                    }
+                }
                 BgEvent::HistoryProgress(progress) => self.history_progress = progress,
                 BgEvent::HistoryFinished(result) => {
                     self.importing_history = false;
@@ -1121,6 +1133,30 @@ impl TraceMemoNativeApp {
                     );
                     let m = (!self.selected_model.is_empty()).then(|| self.selected_model.clone());
                     self.bridge.spawn_annual_ai_commentary(
+                        report.clone(),
+                        self.ai_provider_cfg.clone(),
+                        m,
+                        ctx.clone(),
+                    );
+                }
+            }
+            AnnualAction::GenerateSelfProfile => {
+                if self.annual_generating_ai {
+                    return;
+                }
+                self.ai_provider_cfg.save(&self.bridge.core.app_data_dir);
+                if let Some(ref report) = self.annual_report {
+                    self.annual_generating_ai = true;
+                    self.annual_progress = format!(
+                        "正在调用 {} 基于我的发言记录进行深度自我剖析…",
+                        if self.ai_provider_cfg.provider == annual_report::AiProviderKind::LocalMagpie {
+                            "本机 Magpie"
+                        } else {
+                            &self.ai_provider_cfg.model
+                        }
+                    );
+                    let m = (!self.selected_model.is_empty()).then(|| self.selected_model.clone());
+                    self.bridge.spawn_self_analysis(
                         report.clone(),
                         self.ai_provider_cfg.clone(),
                         m,

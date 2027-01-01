@@ -19,6 +19,7 @@ pub enum AnnualAction {
     ExportHtml,
     SaveAiConfig,
     GenerateAiCommentary,
+    GenerateSelfProfile,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -311,11 +312,24 @@ pub fn render_annual_view(
                                 if primary_btn(
                                     ui,
                                     pal,
-                                    if generating_ai { "AI 深度分析中..." } else { "AI 深度年度分析" },
+                                    if generating_ai { "AI 分析中..." } else { "AI 深度年度分析" },
                                 )
                                 .clicked()
                                 {
                                     act = AnnualAction::GenerateAiCommentary;
+                                }
+                                let self_btn = egui::Button::new(
+                                    RichText::new(if generating_ai { "剖析中..." } else { "深度剖析我自己" })
+                                        .size(13.0)
+                                        .color(Color32::WHITE)
+                                        .strong(),
+                                )
+                                .fill(pal.ai_indigo)
+                                .stroke(Stroke::NONE)
+                                .corner_radius(CornerRadius::same(99))
+                                .min_size(Vec2::new(0.0, 34.0));
+                                if ui.add(self_btn).clicked() {
+                                    act = AnnualAction::GenerateSelfProfile;
                                 }
                             });
                             if subtle_btn(ui, pal, "导出长图 PNG").clicked() {
@@ -448,6 +462,56 @@ pub fn render_annual_view(
                             });
                             ui.add_space(8.0);
                             ui.label(RichText::new(&r.ai_commentary).size(13.0).color(pal.text_primary));
+                        });
+                    }
+
+                    // 专属「自我深度剖析 · 照见自己」卡片（仅基于我本人发出的记录）
+                    if r.self_portrait.self_text_msgs > 0 || !r.self_ai_analysis.trim().is_empty() {
+                        let sp = &r.self_portrait;
+                        let q_rate = sp.question_msgs as f32 / sp.self_text_msgs.max(1) as f32 * 100.0;
+                        let e_rate = sp.exclaim_msgs as f32 / sp.self_text_msgs.max(1) as f32 * 100.0;
+                        ui.add_space(12.0);
+                        card_frame(pal).show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                draw_icon(ui, Icon::Sparkle, 16.0, pal.ai_indigo);
+                                ui.label(RichText::new("自我深度剖析 · 照见自己").size(14.5).color(pal.text_primary).strong());
+                                pill_tag(ui, "仅分析我发出的记录", pal.ai_soft, pal.ai_indigo);
+                                if !r.self_ai_analysis.trim().is_empty() {
+                                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                        if subtle_btn(ui, pal, "复制剖析").clicked() {
+                                            ui.ctx().copy_text(r.self_ai_analysis.clone());
+                                        }
+                                    });
+                                }
+                            });
+                            ui.add_space(8.0);
+                            ui.columns(4, |c| {
+                                mini_kpi(&mut c[0], pal, "我的平均句长", &format!("{:.1} 字", sp.avg_chars_per_msg));
+                                mini_kpi(&mut c[1], pal, "提问倾向", &format!("{:.1}%", q_rate));
+                                mini_kpi(&mut c[2], pal, "情绪感叹率", &format!("{:.1}%", e_rate));
+                                mini_kpi(&mut c[3], pal, "深夜主动发言", &format!("{} 条", sp.self_night_msgs));
+                            });
+                            if !sp.self_keywords.is_empty() {
+                                ui.add_space(8.0);
+                                ui.horizontal_wrapped(|ui| {
+                                    ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
+                                    ui.label(RichText::new("我的口头禅:").size(12.0).color(pal.text_muted));
+                                    for (w, c) in sp.self_keywords.iter().take(10) {
+                                        pill_tag(ui, &format!("{w} · {c}"), pal.ai_soft, pal.ai_indigo);
+                                    }
+                                });
+                            }
+                            if !r.self_ai_analysis.trim().is_empty() {
+                                ui.add_space(10.0);
+                                ui.label(RichText::new(&r.self_ai_analysis).size(13.0).color(pal.text_primary));
+                            } else {
+                                ui.add_space(8.0);
+                                ui.label(
+                                    RichText::new("点击上方紫色「深度剖析我自己」按钮，AI 将严格基于你亲口发出的原话、口头禅与表达切换，为你生成 6 维心理与行为画像。")
+                                        .size(12.0)
+                                        .color(pal.text_muted),
+                                );
+                            }
                         });
                     }
 

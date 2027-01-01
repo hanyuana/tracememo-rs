@@ -60,6 +60,7 @@ pub enum BgEvent {
     AnnualProgress(String),
     AnnualReportReady(Result<crate::annual_report::AnnualReport, String>),
     AnnualAiReady(Result<String, String>),
+    SelfAnalysisReady(Result<String, String>),
     HistoryProgress(String),
     HistoryFinished(Result<String, String>),
     WarehouseSynced(Result<ArchiveWarehouseStats, String>),
@@ -362,6 +363,50 @@ impl BackendBridge {
                 }
             };
             let _ = tx.send(BgEvent::AnnualAiReady(res));
+            ctx.request_repaint();
+        });
+    }
+
+    pub fn spawn_self_analysis(
+        &self,
+        report: crate::annual_report::AnnualReport,
+        ai_cfg: crate::annual_report::AiProviderConfig,
+        magpie_model: Option<String>,
+        ctx: eframe::egui::Context,
+    ) {
+        let core = Arc::clone(&self.core);
+        let tx = self.tx.clone();
+        self.rt.spawn(async move {
+            let sys = "你是顶级荣格心理分析师、行为语言学家，同时也像一位非常懂用户的挚友。\n\
+                       你收到的全部原话切片都【严格只来自用户本人发出的微信记录】（不包含别人说的话）。\n\
+                       请撰写一份令人有『被完全看透』感的深度自我剖析报告（650~950 字）。\n\
+                       写作铁律：\n\
+                       1. 严禁星座式万金油套话（禁止写『你表面坚强内心柔软』这类放谁身上都对的废话）！\n\
+                       2. 必须引用用户的真实高频口头禅、句长/提问率/感叹率、面对不同人的表达切换，以及至少 3 句用户本人发出的原话作为铁证。\n\
+                       3. 严格按以下 6 个章节分段输出：\n\
+                       【核心人格底色与能量画像】给 1 个精准的人格标签 + 结合表达习惯推测性格/MBTI 倾向与理由\n\
+                       【语言指纹与潜意识口头禅】从口头禅、平均句长、提问率与感叹率，拆解你的沟通风格与防御机制\n\
+                       【你的多面切换：对不同人的真实状态】结合面对不同对象的话量与句长，点破你在谁面前最放松、在谁面前最克制\n\
+                       【情绪潮汐与深夜真实的你】结合深夜主动发言与原话切片，指出你真正焦虑、执着或渴望的事\n\
+                       【看不见的 2 个思维盲区】直白但善意地指出 2 个从聊天记录里暴露的惯性模式\n\
+                       【给自己的 3 条进化处方】具体、克制、可执行的小步建议\n\
+                       4. 所有事实、人名、数字、原话必须严格来自输入档案，绝不编造。";
+            let usr = report.format_self_for_llm();
+            let res = match ai_cfg.provider {
+                crate::annual_report::AiProviderKind::LocalMagpie => core
+                    .magpie
+                    .complete_direct(sys, &usr, magpie_model.as_deref(), 0.55)
+                    .await
+                    .map(|(text, _)| text.trim().to_string())
+                    .map_err(|e| e.to_string()),
+                crate::annual_report::AiProviderKind::DeepSeek
+                | crate::annual_report::AiProviderKind::CustomOpenAi => {
+                    crate::annual_report::call_openai_compatible_chat(&ai_cfg, sys, &usr)
+                        .await
+                        .map_err(|e| e.to_string())
+                }
+            };
+            let _ = tx.send(BgEvent::SelfAnalysisReady(res));
             ctx.request_repaint();
         });
     }
