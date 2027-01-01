@@ -211,34 +211,6 @@ pub fn render_annual_view(
                                     }
                                 }
                             }
-                            ui.add_space(6.0);
-                            ui.horizontal_wrapped(|ui| {
-                                ui.label(RichText::new("采样档位:").size(12.0).color(pal.text_secondary));
-                                if !matches!(ai_cfg.max_samples, 500 | 1000 | 3000 | 5000) {
-                                    ai_cfg.max_samples = 1000;
-                                }
-                                if segmented_bar(
-                                    ui,
-                                    pal,
-                                    &mut ai_cfg.max_samples,
-                                    &[
-                                        (500, "500条"),
-                                        (1000, "1000条"),
-                                        (3000, "3000条(分批)"),
-                                        (5000, "5000条(分批)"),
-                                    ],
-                                ) {
-                                    ai_cfg.deep_mode = true;
-                                    ai_changed = true;
-                                }
-                            });
-                            if ai_cfg.max_samples >= 3000 {
-                                ui.label(
-                                    RichText::new("自动按每批 ≤1000 条分段精读再汇总成 2000字+ 终极长文，任何 128K+ 模型都不会爆上下文")
-                                        .size(11.0)
-                                        .color(pal.text_muted),
-                                );
-                            }
                             if ai_changed {
                                 act = AnnualAction::SaveAiConfig;
                             }
@@ -408,6 +380,35 @@ pub fn render_annual_view(
                             act = AnnualAction::RenderPoster;
                         }
                     });
+
+                    ui.add_space(8.0);
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(RichText::new("AI 采样:").size(12.5).color(pal.text_secondary));
+                        if !matches!(ai_cfg.max_samples, 500 | 1000 | 3000 | 5000) {
+                            ai_cfg.max_samples = 1000;
+                        }
+                        if segmented_bar(
+                            ui,
+                            pal,
+                            &mut ai_cfg.max_samples,
+                            &[
+                                (500, "500条"),
+                                (1000, "1000条"),
+                                (3000, "3000条(分批)"),
+                                (5000, "5000条(分批)"),
+                            ],
+                        ) {
+                            ai_cfg.deep_mode = true;
+                            act = AnnualAction::SaveAiConfig;
+                        }
+                    });
+                    if ai_cfg.max_samples >= 3000 {
+                        ui.label(
+                            RichText::new("自动按每批 ≤1000 条分段精读再汇总成 2000字+ 终极长文，任何 128K+ 模型都不会爆上下文")
+                                .size(11.0)
+                                .color(pal.text_muted),
+                        );
+                    }
 
                     ui.add_space(12.0);
                     ui.horizontal_wrapped(|ui| {
