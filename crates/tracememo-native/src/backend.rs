@@ -335,17 +335,11 @@ impl BackendBridge {
         let core = Arc::clone(&self.core);
         let tx = self.tx.clone();
         self.rt.spawn(async move {
-            let cap = if ai_cfg.max_samples == 0 {
-                if ai_cfg.deep_mode { 260 } else { 90 }
-            } else {
-                ai_cfg.max_samples
-            };
-            let is_deep = cap >= 200;
-            let sys = if is_deep {
-                "你是顶级人物特稿作家与深度心理洞察师，正在为用户撰写一份极其详尽、令人起鸡皮疙瘩的超详细深度报告（2000~2800 字）。\n\
+            let cap = if ai_cfg.max_samples == 0 { 1000 } else { ai_cfg.max_samples };
+            let sys = "你是顶级人物特稿作家与深度心理洞察师，正在为用户撰写一份极其详尽、令人起鸡皮疙瘩的超详细深度报告（2000~2800 字）。\n\
                  写作铁律：\n\
                  1. 严禁空洞鸡汤与公文套话（禁止写『时光飞逝』『收获满满』『值得铭记』等废话）！\n\
-                 2. 你收到了最多 260 条真实原话切片与完整数据，请充分挖掘细节，至少引用 6 句真实聊天原话或具体日期作为铁证。\n\
+                 2. 充分挖掘数据与原话细节，至少引用 6 句真实聊天原话或具体日期作为铁证。\n\
                  3. 语气像一位非常懂你的老友：犀利通透、有细节、有温度、不敷衍。\n\
                  4. 严格按以下 7 个专题章节详尽展开：\n\
                  【一、总判词与灵魂关键词】1 个 4~6 字极具画面感的关键词 + 一针见血的总判词\n\
@@ -355,30 +349,19 @@ impl BackendBridge {
                  【五、情绪潮汐、压力源与消费/兴趣偏好】结合深夜作息、热词与日常切片，剖析让你焦虑和让你开心的真实触发点\n\
                  【六、高光金句档案】精选 5 句最具代表性的真实原话，每句附 1 句毒舌或温暖点评\n\
                  【七、写给下一阶段的 3 条狠准建议】具体、克制、有行动感\n\
-                 5. 所有事实、人名、数字、原话必须严格来自输入档案，绝不编造。"
-            } else {
-                "你是顶级人物特稿作家与深度心理洞察师，正在为用户撰写一份令人起鸡皮疙瘩、真正读懂他的微信深度报告（600~900 字）。\n\
-                 写作铁律：\n\
-                 1. 严禁空洞鸡汤与公文套话！\n\
-                 2. 必须深度结合数据波峰波谷、Top 联系人的发收比例、深夜作息与真实对话切片，至少引用 3 句真实原话或具体日期。\n\
-                 3. 严格按以下 5 个章节分段输出：【年度关键词与定调】【主线与高光切片】【人际磁场与核心圈层】【深夜与隐形人格】【写给下一阶段的真心话】。\n\
-                 4. 所有事实、人名、数字必须严格来自输入档案，绝不编造。"
-            };
-            let usr = report.format_for_llm(cap);
-            let res = match ai_cfg.provider {
-                crate::annual_report::AiProviderKind::LocalMagpie => core
-                    .magpie
-                    .complete_direct(sys, &usr, magpie_model.as_deref(), 0.55)
-                    .await
-                    .map(|(text, _)| text.trim().to_string())
-                    .map_err(|e| e.to_string()),
-                crate::annual_report::AiProviderKind::DeepSeek
-                | crate::annual_report::AiProviderKind::CustomOpenAi => {
-                    crate::annual_report::call_openai_compatible_chat(&ai_cfg, sys, &usr)
-                        .await
-                        .map_err(|e| e.to_string())
-                }
-            };
+                 5. 所有事实、人名、数字、原话必须严格来自输入档案，绝不编造。";
+            let res = run_map_reduce_analysis(
+                &core,
+                &tx,
+                &ctx,
+                &report,
+                &ai_cfg,
+                magpie_model.as_deref(),
+                false,
+                cap,
+                sys,
+            )
+            .await;
             let _ = tx.send(BgEvent::AnnualAiReady(res));
             ctx.request_repaint();
         });
@@ -394,15 +377,9 @@ impl BackendBridge {
         let core = Arc::clone(&self.core);
         let tx = self.tx.clone();
         self.rt.spawn(async move {
-            let cap = if ai_cfg.max_samples == 0 {
-                if ai_cfg.deep_mode { 260 } else { 90 }
-            } else {
-                ai_cfg.max_samples
-            };
-            let is_deep = cap >= 200;
-            let sys = if is_deep {
-                "你是顶级荣格心理分析师、行为语言学家，同时也像一位非常懂用户的挚友。\n\
-                 你收到的全部原话切片（最多 260 条）都【严格只来自用户本人发出的微信记录】（不含他人发言）。\n\
+            let cap = if ai_cfg.max_samples == 0 { 1000 } else { ai_cfg.max_samples };
+            let sys = "你是顶级荣格心理分析师、行为语言学家，同时也像一位非常懂用户的挚友。\n\
+                 你收到的全部原话与分批笔记都【严格只来自用户本人发出的微信记录】（不含他人发言）。\n\
                  请撰写一份极其详尽、令人有『被彻底看透』感的超详细深度自我剖析长文（2000~2800 字）。\n\
                  写作铁律：\n\
                  1. 严禁星座式万金油套话（禁止写『你表面坚强内心柔软』这类放谁身上都对的废话）！\n\
@@ -415,32 +392,19 @@ impl BackendBridge {
                  【五、亲密关系与社交边界模式】剖析你的主动性、情绪索取与给予方式、以及潜在的关系期待\n\
                  【六、你最容易忽略的 3 个思维盲区与防御机制】直白犀利但善意，每条必须附原话或数据佐证\n\
                  【七、给自己的 30 天可落地进化处方】给出 3 条具体、克制、能立刻执行的小步改变\n\
-                 4. 所有事实、人名、数字、原话必须严格来自输入档案，绝不编造。"
-            } else {
-                "你是顶级荣格心理分析师、行为语言学家，同时也像一位非常懂用户的挚友。\n\
-                 你收到的全部原话切片都【严格只来自用户本人发出的微信记录】（不包含别人说的话）。\n\
-                 请撰写一份令人有『被完全看透』感的深度自我剖析报告（650~950 字）。\n\
-                 写作铁律：\n\
-                 1. 严禁星座式万金油套话！\n\
-                 2. 必须引用用户的真实高频口头禅、句长/提问率/感叹率、面对不同人的表达切换，以及至少 3 句用户本人发出的原话作为铁证。\n\
-                 3. 严格按以下 6 个章节分段输出：【核心人格底色与能量画像】【语言指纹与潜意识口头禅】【你的多面切换：对不同人的真实状态】【情绪潮汐与深夜真实的你】【看不见的 2 个思维盲区】【给自己的 3 条进化处方】。\n\
-                 4. 所有事实、人名、数字、原话必须严格来自输入档案，绝不编造。"
-            };
-            let usr = report.format_self_for_llm(cap);
-            let res = match ai_cfg.provider {
-                crate::annual_report::AiProviderKind::LocalMagpie => core
-                    .magpie
-                    .complete_direct(sys, &usr, magpie_model.as_deref(), 0.55)
-                    .await
-                    .map(|(text, _)| text.trim().to_string())
-                    .map_err(|e| e.to_string()),
-                crate::annual_report::AiProviderKind::DeepSeek
-                | crate::annual_report::AiProviderKind::CustomOpenAi => {
-                    crate::annual_report::call_openai_compatible_chat(&ai_cfg, sys, &usr)
-                        .await
-                        .map_err(|e| e.to_string())
-                }
-            };
+                 4. 所有事实、人名、数字、原话必须严格来自输入档案，绝不编造。";
+            let res = run_map_reduce_analysis(
+                &core,
+                &tx,
+                &ctx,
+                &report,
+                &ai_cfg,
+                magpie_model.as_deref(),
+                true,
+                cap,
+                sys,
+            )
+            .await;
             let _ = tx.send(BgEvent::SelfAnalysisReady(res));
             ctx.request_repaint();
         });
@@ -919,6 +883,112 @@ impl BackendBridge {
         });
     }
 
+}
+
+async fn call_llm_once(
+    core: &SharedCore,
+    ai_cfg: &crate::annual_report::AiProviderConfig,
+    magpie_model: Option<&str>,
+    sys: &str,
+    usr: &str,
+    temp: f64,
+) -> Result<String, String> {
+    match ai_cfg.provider {
+        crate::annual_report::AiProviderKind::LocalMagpie => core
+            .magpie
+            .complete_direct(sys, usr, magpie_model, temp)
+            .await
+            .map(|(text, _)| text.trim().to_string())
+            .map_err(|e| e.to_string()),
+        crate::annual_report::AiProviderKind::DeepSeek
+        | crate::annual_report::AiProviderKind::CustomOpenAi => {
+            crate::annual_report::call_openai_compatible_chat(ai_cfg, sys, usr)
+                .await
+                .map_err(|e| e.to_string())
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn run_map_reduce_analysis(
+    core: &SharedCore,
+    tx: &Sender<BgEvent>,
+    ctx: &eframe::egui::Context,
+    report: &crate::annual_report::AnnualReport,
+    ai_cfg: &crate::annual_report::AiProviderConfig,
+    magpie_model: Option<&str>,
+    self_only: bool,
+    cap: usize,
+    final_sys: &str,
+) -> Result<String, String> {
+    let chunks = report.sample_chunks(self_only, cap);
+    let total_msgs: usize = chunks.iter().map(|(c, _)| *c).sum();
+
+    // 1 批以内（如 500 / 1000 档或总语料 ≤ 1000 条）：直接单次深度生成
+    if chunks.len() <= 1 {
+        let usr = if self_only {
+            report.format_self_for_llm(cap)
+        } else {
+            report.format_for_llm(cap)
+        };
+        return call_llm_once(core, ai_cfg, magpie_model, final_sys, &usr, 0.55).await;
+    }
+
+    // 多批（3000 / 5000 档）：Map-Reduce 分段精读 -> 无损提炼阶段档案 -> 终极长文汇总
+    let map_sys = if self_only {
+        "你是心理行为研究员。请快速精读这一批次【仅用户本人发出】的微信原话，提炼出 550~750 字高密度观察笔记：\n\
+         1. 本批核心关注的事（事业/搞钱/感情/兴趣/烦恼）与时间节点；\n\
+         2. 暴露出的情绪波动、口头禅、面对不同人的态度差异与潜在盲区；\n\
+         3. 原样摘录 6~8 句最具代表性的真实原话（保留日期和对象）。严禁编造，拒绝空话。"
+    } else {
+        "你是深度人物特稿研究员。请快速精读这一批次微信原话切片，提炼出 550~750 字高密度阶段纪要：\n\
+         1. 本批核心事件、时间线转折、事业/生活/消费/情绪主线；\n\
+         2. 关键人物的互动张力与关系特征；\n\
+         3. 原样摘录 6~8 句最具代表性的真实原话（保留日期和发言人）。严禁编造，拒绝空话。"
+    };
+
+    let mut digests: Vec<String> = Vec::with_capacity(chunks.len());
+    for (idx, (cnt, body)) in chunks.iter().enumerate() {
+        let _ = tx.send(BgEvent::AnnualProgress(format!(
+            "Map-Reduce 分段精读第 {}/{} 批（本批 {} 条，总计 {} 条原话）…",
+            idx + 1,
+            chunks.len(),
+            cnt,
+            total_msgs
+        )));
+        ctx.request_repaint();
+
+        let map_usr = format!(
+            "周期：{}（{}）\n当前批次：第 {}/{} 批（共 {} 条原话）\n\n{}",
+            report.period_label,
+            report.scope_title,
+            idx + 1,
+            chunks.len(),
+            cnt,
+            body
+        );
+        let note = call_llm_once(core, ai_cfg, magpie_model, map_sys, &map_usr, 0.35).await?;
+        digests.push(format!("=== 第 {}/{} 批精读笔记（{}条原话）===\n{}", idx + 1, chunks.len(), cnt, note));
+    }
+
+    let _ = tx.send(BgEvent::AnnualProgress(format!(
+        "{} 批分段精读完成（共覆盖 {} 条原话），正在汇总撰写 2000 字+ 终极深度报告…",
+        chunks.len(),
+        total_msgs
+    )));
+    ctx.request_repaint();
+
+    let base_stats = if self_only {
+        report.format_self_for_llm(0)
+    } else {
+        report.format_for_llm(0)
+    };
+    let reduce_usr = format!(
+        "{base_stats}\n\n【以下是由 {n} 个批次（累计精读 {total_msgs} 条真实原话）汇总而成的无损精读档案，请据此撰写完整终极深度报告】：\n\n{}",
+        digests.join("\n\n"),
+        n = chunks.len()
+    );
+    call_llm_once(core, ai_cfg, magpie_model, final_sys, &reduce_usr, 0.55).await
 }
 
 fn detect_img_ext(b: &[u8]) -> &'static str {

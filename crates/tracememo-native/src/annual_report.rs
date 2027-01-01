@@ -392,13 +392,13 @@ impl AnnualReport {
                 d.good_night_cnt
             ));
         }
-        if !self.ai_samples.is_empty() {
+        if max_samples > 0 && !self.ai_samples.is_empty() {
             let cap = max_samples.clamp(50, 1000);
             let mut chosen: Vec<&str> = Vec::new();
             let mut chars_acc = 0usize;
             for s in self.ai_samples.iter().take(cap) {
                 let c = s.chars().count();
-                if chars_acc + c > 72_000 {
+                if chars_acc + c > 64_000 {
                     break;
                 }
                 chars_acc += c;
@@ -416,6 +416,37 @@ impl AnnualReport {
             }
         }
         text
+    }
+
+    /// 按安全上下文窗口（每批 ≤ 1000 条且 ≤ 64,000 字）切分原话切片，用于 Map-Reduce 分批精读
+    pub fn sample_chunks(&self, self_only: bool, max_samples: usize) -> Vec<(usize, String)> {
+        let src = if self_only {
+            &self.self_portrait.self_samples
+        } else {
+            &self.ai_samples
+        };
+        let cap = max_samples.clamp(50, 5000);
+        let mut chunks: Vec<(usize, String)> = Vec::new();
+        let mut cur = String::new();
+        let mut cur_cnt = 0usize;
+        let mut cur_chars = 0usize;
+        for s in src.iter().take(cap) {
+            let c = s.chars().count();
+            if cur_cnt > 0 && (cur_cnt >= 1000 || cur_chars + c > 64_000) {
+                chunks.push((cur_cnt, std::mem::take(&mut cur)));
+                cur_cnt = 0;
+                cur_chars = 0;
+            }
+            cur.push_str("- ");
+            cur.push_str(s);
+            cur.push('\n');
+            cur_cnt += 1;
+            cur_chars += c;
+        }
+        if cur_cnt > 0 {
+            chunks.push((cur_cnt, cur));
+        }
+        chunks
     }
 
     /// 专门打包「只属于我本人」的发言数据与原话切片，供 AI 做深度自我剖析
@@ -464,13 +495,13 @@ impl AnnualReport {
             if kws.is_empty() { "样本不足".into() } else { kws.join("、") },
             if styles.is_empty() { "单会话模式".into() } else { styles.join("；") },
         );
-        if !sp.self_samples.is_empty() {
+        if max_samples > 0 && !sp.self_samples.is_empty() {
             let cap = max_samples.clamp(50, 1000);
             let mut chosen: Vec<&str> = Vec::new();
             let mut chars_acc = 0usize;
             for s in sp.self_samples.iter().take(cap) {
                 let c = s.chars().count();
-                if chars_acc + c > 72_000 {
+                if chars_acc + c > 64_000 {
                     break;
                 }
                 chars_acc += c;
@@ -608,10 +639,10 @@ pub fn build_annual_report(
     let mut day_counts: HashMap<String, usize> = HashMap::new();
     let mut rank_map: HashMap<String, (usize, usize, usize)> = HashMap::new();
     let mut sampled_texts: Vec<String> = Vec::new();
-    // 自适应高密度采样上限：本周/本月单月最多采 1000 条，全年每月最多采 90 条（总计最高 ~1000 条）
+    // 自适应高密度采样上限：本周/本月单月最多采 5000 条，全年每月最多采 420 条（总计最高 ~5000 条，供分批精读）
     let bucket_cap: usize = match period {
-        ReportPeriod::ThisWeek | ReportPeriod::ThisMonth => 1000,
-        ReportPeriod::ThisYear | ReportPeriod::CustomYear => 90,
+        ReportPeriod::ThisWeek | ReportPeriod::ThisMonth => 5000,
+        ReportPeriod::ThisYear | ReportPeriod::CustomYear => 420,
     };
     let mut monthly_samples: [Vec<(usize, String)>; 12] = Default::default();
     // 纯「我本人」发言采样器（用于深度自我剖析，严格排除他人发言）
