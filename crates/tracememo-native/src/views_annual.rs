@@ -199,6 +199,21 @@ pub fn render_annual_view(
                                     }
                                 }
                             }
+                            ui.add_space(6.0);
+                            ui.horizontal_wrapped(|ui| {
+                                ui.label(RichText::new("报告深度:").size(12.0).color(pal.text_secondary));
+                                if segmented_bar(
+                                    ui,
+                                    pal,
+                                    &mut ai_cfg.deep_mode,
+                                    &[
+                                        (false, "精炼版 (800字)"),
+                                        (true, "超详细长文 (2000字+ · 260条原话)"),
+                                    ],
+                                ) {
+                                    ai_changed = true;
+                                }
+                            });
                             if ai_changed {
                                 act = AnnualAction::SaveAiConfig;
                             }
@@ -475,7 +490,12 @@ pub fn render_annual_view(
                             ui.horizontal(|ui| {
                                 draw_icon(ui, Icon::Sparkle, 16.0, pal.ai_indigo);
                                 ui.label(RichText::new("自我深度剖析 · 照见自己").size(14.5).color(pal.text_primary).strong());
-                                pill_tag(ui, "仅分析我发出的记录", pal.ai_soft, pal.ai_indigo);
+                                pill_tag(
+                                    ui,
+                                    &format!("已采样 {} 条本人原话", sp.self_samples.len()),
+                                    pal.ai_soft,
+                                    pal.ai_indigo,
+                                );
                                 if !r.self_ai_analysis.trim().is_empty() {
                                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                         if subtle_btn(ui, pal, "复制剖析").clicked() {
