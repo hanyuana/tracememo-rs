@@ -22,6 +22,8 @@ pub struct AiProviderConfig {
     pub api_key: String,
     pub base_url: String,
     pub model: String,
+    /// DeepSeek V4.1 Flash / V4 Pro 思考模式开关
+    pub enable_thinking: bool,
 }
 
 impl Default for AiProviderConfig {
@@ -30,17 +32,25 @@ impl Default for AiProviderConfig {
             provider: AiProviderKind::DeepSeek,
             api_key: String::new(),
             base_url: "https://api.deepseek.com/v1".into(),
-            model: "deepseek-chat".into(),
+            model: "deepseek-flash".into(),
+            enable_thinking: true,
         }
     }
 }
 
 impl AiProviderConfig {
     pub fn load(app_data_dir: &Path) -> Self {
-        fs::read_to_string(app_data_dir.join("ai_provider_config.json"))
+        let mut cfg: Self = fs::read_to_string(app_data_dir.join("ai_provider_config.json"))
             .ok()
             .and_then(|s| serde_json::from_str(&s).ok())
-            .unwrap_or_default()
+            .unwrap_or_default();
+        // 自动把已下线的旧版 deepseek-chat / deepseek-reasoner 迁移到最新 DeepSeek V4.1 Flash
+        if cfg.provider == AiProviderKind::DeepSeek
+            && matches!(cfg.model.trim(), "" | "deepseek-chat" | "deepseek-reasoner" | "deepseek-v3" | "deepseek-r1")
+        {
+            cfg.model = "deepseek-flash".into();
+        }
+        cfg
     }
 
     pub fn save(&self, app_data_dir: &Path) {
@@ -74,7 +84,7 @@ pub async fn call_openai_compatible_chat(
         format!("{base}/chat/completions")
     };
     let model = if cfg.model.trim().is_empty() {
-        "deepseek-chat"
+        "deepseek-flash"
     } else {
         cfg.model.trim()
     };
@@ -90,8 +100,9 @@ pub async fn call_openai_compatible_chat(
         ],
         "stream": false
     });
-    // deepseek-reasoner 不接受 temperature 参数
-    if !model.contains("reasoner") {
+    if cfg.provider == AiProviderKind::DeepSeek && cfg.enable_thinking {
+        body["thinking"] = serde_json::json!({ "type": "enabled" });
+    } else {
         body["temperature"] = serde_json::json!(0.65);
     }
 

@@ -189,7 +189,7 @@ pub fn apply_theme(ctx: &egui::Context, mode: ThemeMode) -> Palette {
 
     let mut style = (*ctx.style()).clone();
     style.spacing.item_spacing = Vec2::new(10.0, 9.0);
-    style.spacing.button_padding = Vec2::new(14.0, 7.5);
+    style.spacing.button_padding = Vec2::new(16.0, 7.5);
     style.interaction.selectable_labels = false;
     ctx.set_style(style);
     pal

@@ -95,8 +95,10 @@ pub fn render_annual_view(
                                 ) {
                                     if ai_cfg.provider == AiProviderKind::DeepSeek {
                                         ai_cfg.base_url = "https://api.deepseek.com/v1".into();
-                                        if ai_cfg.model.trim().is_empty() || !ai_cfg.model.starts_with("deepseek") {
-                                            ai_cfg.model = "deepseek-chat".into();
+                                        if ai_cfg.model.trim().is_empty()
+                                            || !matches!(ai_cfg.model.as_str(), "deepseek-flash" | "deepseek-v4-pro")
+                                        {
+                                            ai_cfg.model = "deepseek-flash".into();
                                         }
                                     }
                                     ai_changed = true;
@@ -105,31 +107,32 @@ pub fn render_annual_view(
                             ui.add_space(6.0);
                             match ai_cfg.provider {
                                 AiProviderKind::DeepSeek => {
-                                    ui.horizontal(|ui| {
+                                    ui.horizontal_wrapped(|ui| {
                                         ui.label(RichText::new("API Key:").size(12.0).color(pal.text_secondary));
                                         let resp = ui.add(
                                             egui::TextEdit::singleline(&mut ai_cfg.api_key)
                                                 .password(true)
-                                                .desired_width(185.0)
+                                                .desired_width(175.0)
                                                 .hint_text("粘贴 sk-...（本地保存）"),
                                         );
                                         if resp.changed() {
                                             ai_changed = true;
                                         }
-                                        let mut is_r1 = ai_cfg.model.contains("reasoner");
-                                        if ui.selectable_label(!is_r1, "V3 快速").clicked() && is_r1 {
-                                            ai_cfg.model = "deepseek-chat".into();
+                                        let is_pro = ai_cfg.model == "deepseek-v4-pro";
+                                        if ui.selectable_label(!is_pro, "Flash 1214（推荐）").clicked() && is_pro {
+                                            ai_cfg.model = "deepseek-flash".into();
                                             ai_changed = true;
                                         }
-                                        if ui.selectable_label(is_r1, "R1 深度思考").clicked() && !is_r1 {
-                                            is_r1 = true;
-                                            let _ = is_r1;
-                                            ai_cfg.model = "deepseek-reasoner".into();
+                                        if ui.selectable_label(is_pro, "V4 Pro").clicked() && !is_pro {
+                                            ai_cfg.model = "deepseek-v4-pro".into();
+                                            ai_changed = true;
+                                        }
+                                        if ui.checkbox(&mut ai_cfg.enable_thinking, "深度思考").changed() {
                                             ai_changed = true;
                                         }
                                     });
                                     ui.label(
-                                        RichText::new("普通电脑零环境配置：填好 DeepSeek Key 即可一键深度分析（推荐 R1 深度思考，洞察更犀利）")
+                                        RichText::new("默认直连最新 DeepSeek-V4.1-Flash-1214（1M 上下文·极速低成本），填好 Key 即可秒出深度年终分析")
                                             .size(11.0)
                                             .color(pal.text_muted),
                                     );
