@@ -138,7 +138,6 @@ pub fn build_annual_report(
                         && !s.username.contains("newsapp")
                         && !s.username.contains("fmessage")
                 })
-                .take(65)
                 .cloned()
                 .collect();
             (true, format!("{year} 个人微信年度报告"), list)
@@ -158,20 +157,19 @@ pub fn build_annual_report(
     let mut first_ts = i64::MAX;
     let mut latest_night_score: i32 = -1;
 
-    let per_session_limit = if is_global { 6000 } else { 30_000 };
     let total_targets = targets.len().max(1);
 
     for (idx, sess) in targets.iter().enumerate() {
-        if idx % 4 == 0 || !is_global {
+        if idx % 5 == 0 || !is_global {
             on_progress(format!(
-                "正在扫描 {year} 年聊天记忆 ({}/{}) · {}…",
+                "正在跨分片扫描 {year} 全年记录 ({}/{}) · {}…",
                 idx + 1,
                 total_targets,
                 trunc(&sess.display_name, 12)
             ));
         }
         let msgs = conn
-            .fetch_messages_bounded(&sess.username, per_session_limit)
+            .fetch_messages_in_time_range(&sess.username, start_ts, end_ts)
             .unwrap_or_default();
 
         for m in msgs {

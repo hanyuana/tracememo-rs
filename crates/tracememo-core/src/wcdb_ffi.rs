@@ -241,6 +241,64 @@ impl WcdbConnection {
         Ok(all_msgs)
     }
 
+    /// 按精确时间戳区间 [start_ts, end_ts) 跨全部历史分片读取完整聊天记录（用于全年 365 天年终总结，无条数截断）
+    pub fn fetch_messages_in_time_range(
+        &self,
+        session_id: &str,
+        start_ts: i64,
+        end_ts: i64,
+    ) -> Result<Vec<ChatMessage>> {
+        let is_group = session_id.ends_with("@chatroom");
+        let mut md5_hasher = Md5::new();
+        md5_hasher.update(session_id.as_bytes());
+        let target_table = format!("msg_{}", hex::encode(md5_hasher.finalize()));
+        let hit_shards = self.resolve_shards_for_table(&target_table)?;
+        if hit_shards.is_empty() {
+            return Ok(Vec::new());
+        }
+
+        let contacts = self.contact_names.read();
+        let mut all_msgs: Vec<ChatMessage> = Vec::new();
+
+        for (shard, tbl, has_name2id) in hit_shards {
+            let Ok(plain) = decrypt_db_with_wal_cached(&shard, &self.hex_key, &self.cache_dir) else {
+                continue;
+            };
+            let sql = if has_name2id {
+                format!(
+                    "SELECT m.*, n.user_name AS _joined_sender FROM \"{tbl}\" m \
+                     LEFT JOIN Name2Id n ON n.rowid = m.real_sender_id \
+                     WHERE m.create_time >= {start_ts} AND m.create_time < {end_ts} \
+                     ORDER BY m.create_time ASC, m.local_id ASC"
+                )
+            } else {
+                format!(
+                    "SELECT * FROM \"{tbl}\" \
+                     WHERE create_time >= {start_ts} AND create_time < {end_ts} \
+                     ORDER BY create_time ASC, local_id ASC"
+                )
+            };
+            if let Ok(rows) = query_sqlite_rows(&plain, &sql) {
+                for r in &rows {
+                    all_msgs.push(parse_sql_message_row(
+                        r,
+                        session_id,
+                        is_group,
+                        &self.wxid,
+                        &contacts,
+                    ));
+                }
+            }
+        }
+
+        all_msgs.sort_by_key(|m| (m.create_time, m.local_id));
+        all_msgs.dedup_by(|a, b| {
+            (a.server_id.is_some() && a.server_id == b.server_id)
+                || (a.local_id == b.local_id && a.create_time == b.create_time)
+        });
+        Ok(all_msgs)
+    }
+
     pub fn refresh_history_catalog(&self) -> Result<()> {
         self.resolve_shards("", true).map(|_| ())
     }

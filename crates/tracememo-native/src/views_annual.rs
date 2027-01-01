@@ -257,7 +257,7 @@ pub fn render_annual_view(
                             .show(ui, |ui| {
                                 ui.vertical_centered(|ui| {
                                     ui.label(
-                                        RichText::new("点击左侧「生成年终总结」\n纯 Rust 秒级扫描全年微信记录并渲染长图海报")
+                                        RichText::new("点击左侧「生成年终总结」\n跨全部微信历史分片扫描整整一年（1月1日—12月31日）完整记录，无条数截断")
                                             .size(13.5)
                                             .color(pal.text_muted),
                                     );

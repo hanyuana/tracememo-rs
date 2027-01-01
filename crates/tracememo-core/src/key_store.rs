@@ -39,8 +39,7 @@ impl DpapiKeyVault {
     }
 
     pub fn has_key(&self, account_root: &Path) -> bool {
-        let id = account_id_hash(account_root);
-        self.cache.read().contains_key(&id)
+        matches!(self.load_key(account_root), Ok(Some(ref k)) if k.len() == 64)
     }
 
     /// 返回保险箱中已保存的所有候选 64 位密钥（用于在多账号目录下通过 Page 1 HMAC 自动找回匹配密钥）
@@ -67,12 +66,23 @@ impl DpapiKeyVault {
         let Some(encoded) = self.cache.read().get(&id).cloned() else {
             return Ok(None);
         };
-        let raw = base64::engine::general_purpose::STANDARD
+        let decoded = base64::engine::general_purpose::STANDARD
             .decode(encoded)
-            .context("解码密钥密文失败")?;
-        let plain = unprotect_bytes(&raw)?;
-        let key = String::from_utf8(plain)?.trim().to_string();
-        Ok(Some(key))
+            .ok()
+            .and_then(|raw| unprotect_bytes(&raw).ok())
+            .and_then(|plain| String::from_utf8(plain).ok())
+            .map(|s| s.trim().to_string())
+            .filter(|k| k.len() == 64 && k.chars().all(|c| c.is_ascii_hexdigit()));
+        if decoded.is_none() {
+            // 旧 DPAPI 密文在系统密码变更或换机后会失效，自动清理以便重新捕获密钥
+            let mut guard = self.cache.write();
+            if guard.remove(&id).is_some() {
+                if let Ok(serialized) = serde_json::to_string_pretty(&*guard) {
+                    let _ = fs::write(&self.storage_file, serialized);
+                }
+            }
+        }
+        Ok(decoded)
     }
 
     pub fn save_key(&self, account_root: &Path, hex_key: &str) -> Result<()> {
