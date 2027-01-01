@@ -206,27 +206,42 @@ pub fn render_chat_archive_view(
                 .stroke(Stroke::new(1.0_f32, pal.hairline))
                 .inner_margin(Margin::symmetric(22, 13))
                 .show(ui, |ui| {
+                    let avail_w = ui.available_width();
+                    let compact = avail_w < 880.0;
+                    let ultra_compact = avail_w < 600.0;
+                    let max_title_chars = if ultra_compact { 9 } else if compact { 13 } else { 20 };
+
                     ui.horizontal(|ui| {
                         if let Some(s) = active_session {
+                            let short_name = {
+                                let mut chars = s.display_name.chars();
+                                let head: String = chars.by_ref().take(max_title_chars).collect();
+                                if chars.next().is_some() { format!("{head}…") } else { head }
+                            };
                             ui.vertical(|ui| {
                                 ui.horizontal(|ui| {
                                     ui.label(
-                                        RichText::new(&s.display_name)
-                                            .size(16.5)
+                                        RichText::new(short_name)
+                                            .size(16.0)
                                             .color(pal.text_primary)
                                             .strong(),
-                                    );
-                                    if s.is_group {
+                                    )
+                                    .on_hover_text(&s.display_name);
+                                    if !ultra_compact && s.is_group {
                                         pill_tag(ui, "群聊", pal.ai_soft, pal.ai_indigo);
                                     }
-                                    if watched_set.contains(&s.username) {
+                                    if !compact && watched_set.contains(&s.username) {
                                         pill_tag(ui, "监控入库中", pal.accent_soft, pal.accent);
                                     }
                                 });
                                 ui.label(
-                                    RichText::new(format!("已载入 {} 条历史对话（上限 {}）", messages.len(), current_limit))
-                                        .size(11.5)
-                                        .color(pal.text_muted),
+                                    RichText::new(if ultra_compact {
+                                        format!("已载入 {} 条", messages.len())
+                                    } else {
+                                        format!("已载入 {} 条历史对话（上限 {}）", messages.len(), current_limit)
+                                    })
+                                    .size(11.5)
+                                    .color(pal.text_muted),
                                 );
                             });
                         } else {
@@ -238,42 +253,91 @@ pub fn render_chat_archive_view(
                                 if primary_btn(ui, pal, "日报海报").clicked() {
                                     action = ChatViewAction::JumpToPoster;
                                 }
-                                if subtle_btn(ui, pal, "年终总结").clicked() {
+                                if !ultra_compact && subtle_btn(ui, pal, "年终总结").clicked() {
                                     action = ChatViewAction::JumpToAnnual;
                                 }
-                                ui.menu_button(RichText::new("导出记录").size(12.5).color(pal.text_primary), |ui| {
-                                    if ui.button("导出离线精美 HTML 网页").clicked() {
-                                        action = ChatViewAction::ExportSession("html");
-                                        ui.close_menu();
+
+                                if compact {
+                                    // 缩窄窗口时将次要功能优雅收纳进 Apple 风格「···」更多菜单，杜绝压字重叠
+                                    let is_w = watched_set.contains(&s.username);
+                                    ui.menu_button(
+                                        RichText::new("··· 更多").size(12.5).color(pal.text_primary).strong(),
+                                        |ui| {
+                                            if ultra_compact && ui.button("年终总结").clicked() {
+                                                action = ChatViewAction::JumpToAnnual;
+                                                ui.close_menu();
+                                            }
+                                            if s.is_group && ui.button("群成员与活跃").clicked() {
+                                                action = ChatViewAction::ToggleMembersDrawer;
+                                                ui.close_menu();
+                                            }
+                                            if ui.button(if is_w { "取消监控" } else { "+ 指定监控" }).clicked() {
+                                                action = ChatViewAction::ToggleWatchCurrent;
+                                                ui.close_menu();
+                                            }
+                                            if ui.checkbox(apply_filter_in_chat, "按规则过滤").changed() {
+                                                action = ChatViewAction::ApplyRuleFilterToggle;
+                                            }
+                                            ui.separator();
+                                            if ui.button("导出离线精美 HTML 网页").clicked() {
+                                                action = ChatViewAction::ExportSession("html");
+                                                ui.close_menu();
+                                            }
+                                            if ui.button("导出 Excel CSV 表格").clicked() {
+                                                action = ChatViewAction::ExportSession("csv");
+                                                ui.close_menu();
+                                            }
+                                            if ui.button("导出大模型 JSONL 语料").clicked() {
+                                                action = ChatViewAction::ExportSession("jsonl");
+                                                ui.close_menu();
+                                            }
+                                            if search_hits.is_some() {
+                                                ui.separator();
+                                                if ui.button("清除搜索结果").clicked() {
+                                                    action = ChatViewAction::ClearSearch;
+                                                    ui.close_menu();
+                                                }
+                                            }
+                                        },
+                                    );
+                                } else {
+                                    ui.menu_button(RichText::new("导出记录").size(12.5).color(pal.text_primary), |ui| {
+                                        if ui.button("导出离线精美 HTML 网页").clicked() {
+                                            action = ChatViewAction::ExportSession("html");
+                                            ui.close_menu();
+                                        }
+                                        if ui.button("导出 Excel CSV 表格").clicked() {
+                                            action = ChatViewAction::ExportSession("csv");
+                                            ui.close_menu();
+                                        }
+                                        if ui.button("导出大模型 JSONL 语料").clicked() {
+                                            action = ChatViewAction::ExportSession("jsonl");
+                                            ui.close_menu();
+                                        }
+                                    });
+                                    if s.is_group && subtle_btn(ui, pal, "群成员与活跃").clicked() {
+                                        action = ChatViewAction::ToggleMembersDrawer;
                                     }
-                                    if ui.button("导出 Excel CSV 表格").clicked() {
-                                        action = ChatViewAction::ExportSession("csv");
-                                        ui.close_menu();
+                                    let is_w = watched_set.contains(&s.username);
+                                    if subtle_btn(ui, pal, if is_w { "取消监控" } else { "+ 指定监控" }).clicked() {
+                                        action = ChatViewAction::ToggleWatchCurrent;
                                     }
-                                    if ui.button("导出大模型 JSONL 语料").clicked() {
-                                        action = ChatViewAction::ExportSession("jsonl");
-                                        ui.close_menu();
+                                    if ui
+                                        .checkbox(apply_filter_in_chat, RichText::new("按规则过滤").size(12.0).color(pal.text_secondary))
+                                        .changed()
+                                    {
+                                        action = ChatViewAction::ApplyRuleFilterToggle;
                                     }
-                                });
-                                if s.is_group && subtle_btn(ui, pal, "群成员与活跃").clicked() {
-                                    action = ChatViewAction::ToggleMembersDrawer;
-                                }
-                                let is_w = watched_set.contains(&s.username);
-                                if subtle_btn(ui, pal, if is_w { "取消监控" } else { "+ 指定监控" }).clicked() {
-                                    action = ChatViewAction::ToggleWatchCurrent;
-                                }
-                                if ui
-                                    .checkbox(apply_filter_in_chat, RichText::new("按规则过滤").size(12.0).color(pal.text_secondary))
-                                    .changed()
-                                {
-                                    action = ChatViewAction::ApplyRuleFilterToggle;
                                 }
                             }
-                            if search_hits.is_some() && subtle_btn(ui, pal, "清除搜索").clicked() {
+                            if !compact && search_hits.is_some() && subtle_btn(ui, pal, "清除搜索").clicked() {
                                 action = ChatViewAction::ClearSearch;
                             }
-                            if search_input_bar(ui, pal, search_query, "跨群搜原话/识图...", 155.0) {
-                                action = ChatViewAction::RunSearch;
+                            if !ultra_compact {
+                                let sw = if compact { 120.0 } else { 155.0 };
+                                if search_input_bar(ui, pal, search_query, "跨群搜原话/识图...", sw) {
+                                    action = ChatViewAction::RunSearch;
+                                }
                             }
                         });
                     });
