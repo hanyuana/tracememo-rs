@@ -16,7 +16,7 @@ mod views_studio;
 use std::collections::{HashMap, VecDeque};
 use std::time::{Duration, Instant};
 
-use annual_report::{export_annual_html, render_annual_poster, AnnualReport, AnnualScope, AnnualTheme};
+use annual_report::{export_annual_html, render_annual_poster, AiProviderConfig, AnnualReport, AnnualScope, AnnualTheme};
 use backend::{BackendBridge, BgEvent};
 use chrono::Datelike;
 use eframe::egui::{
@@ -118,6 +118,7 @@ struct TraceMemoNativeApp {
     annual_target_username: String,
     annual_target_search: String,
     annual_theme: AnnualTheme,
+    ai_provider_cfg: AiProviderConfig,
     annual_generating: bool,
     annual_progress: String,
     annual_generating_ai: bool,
@@ -151,6 +152,7 @@ impl TraceMemoNativeApp {
         let facts = bridge.core.memory.list_facts().unwrap_or_default();
         let monitor_cfg = MonitorConfig::load(&bridge.core.app_data_dir);
         let poster_cfg = PosterSummaryConfig::load(&bridge.core.app_data_dir);
+        let ai_provider_cfg = AiProviderConfig::load(&bridge.core.app_data_dir);
         let warehouse_stats = bridge.core.warehouse.stats();
         let member_events = bridge.core.warehouse.list_member_events(60);
         let now = chrono::Local::now();
@@ -215,6 +217,7 @@ impl TraceMemoNativeApp {
             annual_target_username: String::new(),
             annual_target_search: String::new(),
             annual_theme: AnnualTheme::MidnightStar,
+            ai_provider_cfg,
             annual_generating: false,
             annual_progress: String::new(),
             annual_generating_ai: false,
@@ -844,6 +847,7 @@ impl eframe::App for TraceMemoNativeApp {
                             &self.sessions,
                             self.magpie.as_ref(),
                             &mut self.selected_model,
+                            &mut self.ai_provider_cfg,
                             &mut self.annual_year,
                             &mut self.annual_scope,
                             &mut self.annual_target_username,
@@ -1078,14 +1082,31 @@ impl TraceMemoNativeApp {
                     }
                 }
             }
+            AnnualAction::SaveAiConfig => {
+                self.ai_provider_cfg.save(&self.bridge.core.app_data_dir);
+            }
             AnnualAction::GenerateAiCommentary => {
                 if self.annual_generating_ai {
                     return;
                 }
+                self.ai_provider_cfg.save(&self.bridge.core.app_data_dir);
                 if let Some(ref report) = self.annual_report {
                     self.annual_generating_ai = true;
+                    self.annual_progress = format!(
+                        "正在调用 {} 生成深度年度分析（约 15~40 秒）…",
+                        if self.ai_provider_cfg.provider == annual_report::AiProviderKind::LocalMagpie {
+                            "本机 Magpie"
+                        } else {
+                            &self.ai_provider_cfg.model
+                        }
+                    );
                     let m = (!self.selected_model.is_empty()).then(|| self.selected_model.clone());
-                    self.bridge.spawn_annual_ai_commentary(report.clone(), m, ctx.clone());
+                    self.bridge.spawn_annual_ai_commentary(
+                        report.clone(),
+                        self.ai_provider_cfg.clone(),
+                        m,
+                        ctx.clone(),
+                    );
                 }
             }
         }

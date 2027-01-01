@@ -2,10 +2,126 @@ use std::collections::HashMap;
 use std::fs;
 use std::path::Path;
 
-use anyhow::Result;
+use anyhow::{anyhow, Result};
 use chrono::{Datelike, Local, TimeZone, Timelike};
+use serde::{Deserialize, Serialize};
 use tracememo_core::wcdb_ffi::WcdbConnection;
 use tracememo_core::{ParsedMessageBody, SessionSummary};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum AiProviderKind {
+    DeepSeek,
+    CustomOpenAi,
+    LocalMagpie,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AiProviderConfig {
+    pub provider: AiProviderKind,
+    pub api_key: String,
+    pub base_url: String,
+    pub model: String,
+}
+
+impl Default for AiProviderConfig {
+    fn default() -> Self {
+        Self {
+            provider: AiProviderKind::DeepSeek,
+            api_key: String::new(),
+            base_url: "https://api.deepseek.com/v1".into(),
+            model: "deepseek-chat".into(),
+        }
+    }
+}
+
+impl AiProviderConfig {
+    pub fn load(app_data_dir: &Path) -> Self {
+        fs::read_to_string(app_data_dir.join("ai_provider_config.json"))
+            .ok()
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_default()
+    }
+
+    pub fn save(&self, app_data_dir: &Path) {
+        let _ = fs::create_dir_all(app_data_dir);
+        if let Ok(json) = serde_json::to_string_pretty(self) {
+            let _ = fs::write(app_data_dir.join("ai_provider_config.json"), json);
+        }
+    }
+}
+
+/// 纯 Rust 直连 DeepSeek / 任意 OpenAI 兼容接口（普通用户填入 API Key 即可秒用，无需 Magpie）
+pub async fn call_openai_compatible_chat(
+    cfg: &AiProviderConfig,
+    system_prompt: &str,
+    user_prompt: &str,
+) -> Result<String> {
+    let key = cfg.api_key.trim();
+    if key.is_empty() {
+        return Err(anyhow!(
+            "请先在上方填入 DeepSeek API Key（可在 platform.deepseek.com 获取），或切换到「本机 Magpie」"
+        ));
+    }
+    let base = if cfg.provider == AiProviderKind::DeepSeek {
+        "https://api.deepseek.com/v1"
+    } else {
+        cfg.base_url.trim().trim_end_matches('/')
+    };
+    let endpoint = if base.ends_with("/chat/completions") {
+        base.to_string()
+    } else {
+        format!("{base}/chat/completions")
+    };
+    let model = if cfg.model.trim().is_empty() {
+        "deepseek-chat"
+    } else {
+        cfg.model.trim()
+    };
+
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(150))
+        .build()?;
+    let mut body = serde_json::json!({
+        "model": model,
+        "messages": [
+            { "role": "system", "content": system_prompt },
+            { "role": "user", "content": user_prompt }
+        ],
+        "stream": false
+    });
+    // deepseek-reasoner 不接受 temperature 参数
+    if !model.contains("reasoner") {
+        body["temperature"] = serde_json::json!(0.65);
+    }
+
+    let resp = client
+        .post(&endpoint)
+        .header("Authorization", format!("Bearer {key}"))
+        .header("Content-Type", "application/json")
+        .json(&body)
+        .send()
+        .await
+        .map_err(|e| anyhow!("连接 AI 接口失败：{e}"))?;
+
+    let status = resp.status();
+    let raw = resp.text().await.unwrap_or_default();
+    if !status.is_success() {
+        let brief: String = raw.chars().take(180).collect();
+        return Err(anyhow!("AI 接口返回错误 ({status})：{brief}"));
+    }
+    let v: serde_json::Value =
+        serde_json::from_str(&raw).map_err(|e| anyhow!("解析 AI 响应失败：{e}"))?;
+    let content = v["choices"][0]["message"]["content"]
+        .as_str()
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    if content.is_empty() {
+        return Err(anyhow!("AI 返回内容为空，请检查模型名或额度"));
+    }
+    Ok(content)
+}
 
 use crate::group_intel::extract_top_keywords;
 use crate::poster::{render_svg_to_poster, RenderedPoster};
@@ -96,22 +212,31 @@ impl AnnualReport {
             .max_by_key(|(_, &c)| c)
             .map(|(h, c)| format!("{h:02}:00（{c}条）"))
             .unwrap_or_else(|| "-".into());
+        let monthly_line: String = self
+            .monthly_counts
+            .iter()
+            .enumerate()
+            .map(|(i, c)| format!("{}月:{c}", i + 1))
+            .collect::<Vec<_>>()
+            .join(" | ");
         let kws: Vec<String> = self
             .top_keywords
             .iter()
-            .take(12)
+            .take(22)
             .map(|(w, c)| format!("{w}({c})"))
             .collect();
-        let top5: Vec<String> = self
+        let top8: Vec<String> = self
             .top_rank
             .iter()
-            .take(5)
-            .map(|(n, c, _, _)| format!("{n}({c}条)"))
+            .take(8)
+            .map(|(n, c, s, r)| format!("{n}({c}条, 我发{s}/对方{r})"))
             .collect();
         let mut text = format!(
-            "年份：{} 年\n范围：{}\n总消息：{} 条（发出 {} / 收到 {}，互动节奏：{}），总字数约 {} 字，活跃 {} 天，最长连续不断联 {} 天\n\
+            "年份：{} 年\n统计范围：{}\n总消息：{} 条（发出 {} / 收到 {}，互动节奏：{}），总字数约 {} 字，活跃 {} 天，最长连续不断联 {} 天\n\
+             全年 12 个月明细：{monthly_line}\n\
              最忙月份：{peak_m}；最活跃时段：{peak_h}；深夜（23:00-05:00）消息：{} 条；周末消息：{} 条\n\
-             单日峰值：{}\n年度人设：{}（{}）\n年度 Top 榜：{}\n年度热词：{}",
+             消息形态：文字 {} / 图片 {} / 表情包 {} / 语音 {} / 视频 {}\n\
+             单日峰值：{}\n本地初评人设：{}（{}）\n年度联系 Top 8：{}\n年度高频热词：{}",
             self.year,
             self.scope_title,
             self.total_messages,
@@ -123,13 +248,18 @@ impl AnnualReport {
             self.max_streak_days,
             self.night_owl_count,
             self.weekend_messages,
+            self.type_counts[0],
+            self.type_counts[1],
+            self.type_counts[2],
+            self.type_counts[3],
+            self.type_counts[4],
             self.busiest_day
                 .as_ref()
                 .map(|(d, c)| format!("{d}（{c}条）"))
                 .unwrap_or_else(|| "-".into()),
             self.persona_title,
             self.persona_desc,
-            top5.join("、"),
+            top8.join("、"),
             kws.join("、"),
         );
         if let Some((t, who, msg)) = &self.first_msg {
@@ -218,7 +348,8 @@ pub fn build_annual_report(
     let mut day_counts: HashMap<String, usize> = HashMap::new();
     let mut rank_map: HashMap<String, (usize, usize, usize)> = HashMap::new();
     let mut sampled_texts: Vec<String> = Vec::new();
-    let mut monthly_samples: [Vec<String>; 12] = Default::default();
+    // 每月按信息密度打分保留高信号对话切片（拒绝「好的/收到」等口水废话）
+    let mut monthly_samples: [Vec<(usize, String)>; 12] = Default::default();
     let mut first_ts = i64::MAX;
     let mut latest_night_score: i32 = -1;
 
@@ -314,15 +445,43 @@ pub fn build_annual_report(
                     if sampled_texts.len() < 8000 && char_cnt >= 3 && !clean.starts_with("http") {
                         sampled_texts.push(clean.chars().take(80).collect());
                     }
-                    // 每月保留最多 6 条有信息量的真实对话切片，供 AI 提炼全年主线
-                    if monthly_samples[mi].len() < 6 && (8..=120).contains(&char_cnt) && !clean.starts_with("http") {
-                        let role = if m.is_self { "我" } else { rank_key.as_str() };
-                        monthly_samples[mi].push(format!(
+                    // 每月按信息量打分保留最多 8 条高信号真实对话，供 DeepSeek 深度洞察全年脉络
+                    if (14..=160).contains(&char_cnt)
+                        && !clean.starts_with("http")
+                        && !clean.contains("撤回了一条消息")
+                        && !clean.contains("拍了拍")
+                    {
+                        let mut score = char_cnt.min(60);
+                        if is_night {
+                            score += 20;
+                        }
+                        if m.is_self {
+                            score += 12;
+                        }
+                        if clean.contains('？') || clean.contains('！') || clean.contains('，') {
+                            score += 10;
+                        }
+                        let role = if m.is_self {
+                            format!("我→{}", trunc(&rank_key, 6))
+                        } else {
+                            trunc(&rank_key, 8)
+                        };
+                        let snippet = format!(
                             "[{} | {}] {}",
-                            dt.format("%m-%d"),
-                            trunc(role, 8),
-                            trunc(&clean.replace('\n', " "), 60)
-                        ));
+                            dt.format("%m-%d %H:%M"),
+                            role,
+                            trunc(&clean.replace('\n', " "), 72)
+                        );
+                        let bucket = &mut monthly_samples[mi];
+                        if bucket.len() < 8 {
+                            bucket.push((score, snippet));
+                        } else if let Some((min_i, &(min_s, _))) =
+                            bucket.iter().enumerate().min_by_key(|(_, (s, _))| *s)
+                        {
+                            if score > min_s {
+                                bucket[min_i] = (score, snippet);
+                            }
+                        }
                     }
                 }
             }
@@ -387,8 +546,11 @@ pub fn build_annual_report(
     let (ptitle, pdesc) = compute_persona(&report);
     report.persona_title = ptitle;
     report.persona_desc = pdesc;
-    for bucket in monthly_samples {
-        report.ai_samples.extend(bucket);
+    for mut bucket in monthly_samples {
+        bucket.sort_by(|a, b| b.0.cmp(&a.0));
+        for (_, s) in bucket {
+            report.ai_samples.push(s);
+        }
     }
 
     Ok(report)

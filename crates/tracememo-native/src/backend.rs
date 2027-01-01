@@ -325,26 +325,40 @@ impl BackendBridge {
     pub fn spawn_annual_ai_commentary(
         &self,
         report: crate::annual_report::AnnualReport,
-        model: Option<String>,
+        ai_cfg: crate::annual_report::AiProviderConfig,
+        magpie_model: Option<String>,
         ctx: eframe::egui::Context,
     ) {
         let core = Arc::clone(&self.core);
         let tx = self.tx.clone();
         self.rt.spawn(async move {
-            let sys = "你是『迹忆 TraceMemo』年度记忆策展人与深度洞察分析师。\
-                       请根据提供的真实年度聊天统计数据与按月采样的聊天切片，撰写一份有温度、有洞察、拒绝空话的专属年终分析报告（350~550 字），严格按以下 4 个小节输出：\n\
-                       【年度关键词】给出 1 个 4~6 字关键词 + 一句话年度定调\n\
-                       【这一年的主线故事】结合各月切片与热词，梳理这一年你主要在忙什么、关注什么、有哪些高光节点\n\
-                       【人际温度与作息画像】结合 Top 联系榜、深夜时段与互动风格，点评你的人际节奏与生活状态\n\
-                       【致下一年的寄语】写 2 句真诚有力的年度寄语\n\
-                       铁律：所有数字、人名、事件必须忠于输入材料，严禁编造不存在的经历。";
+            let sys = "你是顶级人物特稿作家与深度心理洞察师，正在为用户撰写一份令人起鸡皮疙瘩、真正读懂他这一年的微信年终深度报告（550~850 字）。\n\
+                       写作铁律：\n\
+                       1. 严禁空洞鸡汤与公文套话（禁止写『时光飞逝』『收获满满』『值得铭记』等废话）！\n\
+                       2. 必须深度结合 12 个月的数据波峰波谷、Top 联系人的发收比例、深夜作息与真实对话切片，至少引用 2 句真实聊天原话或具体日期细节作为证据。\n\
+                       3. 语气像一位非常懂你的老友：既有犀利通透的洞察，又有克制而真诚的温度。\n\
+                       4. 严格按以下 5 个章节分段输出：\n\
+                       【年度关键词与定调】1 个 4~6 字极具画面感的关键词 + 一针见血的一句话年度判词\n\
+                       【四季主线与高光切片】结合 1-12 月起伏和真实对话切片，还原这一年你在忙什么、焦虑什么、开心什么\n\
+                       【人际磁场与核心圈层】剖析 Top 联系榜中谁是你的高频战友/灵魂搭子，发收比揭示了你怎样的社交能量\n\
+                       【深夜与隐形人格】结合 24 小时作息、深夜记忆与最长连续不断联天数，点破你平时没意识到的情绪习惯\n\
+                       【写给下一年的真心话】给出 2 条具体、克制、有行动感的新年建议\n\
+                       5. 所有事实、人名、数字必须严格来自输入档案，绝不编造。";
             let usr = report.format_for_llm();
-            let res = core
-                .magpie
-                .complete_direct(sys, &usr, model.as_deref(), 0.45)
-                .await
-                .map(|(text, _)| text.trim().to_string())
-                .map_err(|e| e.to_string());
+            let res = match ai_cfg.provider {
+                crate::annual_report::AiProviderKind::LocalMagpie => core
+                    .magpie
+                    .complete_direct(sys, &usr, magpie_model.as_deref(), 0.55)
+                    .await
+                    .map(|(text, _)| text.trim().to_string())
+                    .map_err(|e| e.to_string()),
+                crate::annual_report::AiProviderKind::DeepSeek
+                | crate::annual_report::AiProviderKind::CustomOpenAi => {
+                    crate::annual_report::call_openai_compatible_chat(&ai_cfg, sys, &usr)
+                        .await
+                        .map_err(|e| e.to_string())
+                }
+            };
             let _ = tx.send(BgEvent::AnnualAiReady(res));
             ctx.request_repaint();
         });

@@ -5,7 +5,7 @@ use eframe::egui::{
 use tracememo_core::SessionSummary;
 use tracememo_magpie::MagpieStatus;
 
-use crate::annual_report::{AnnualReport, AnnualScope, AnnualTheme};
+use crate::annual_report::{AiProviderConfig, AiProviderKind, AnnualReport, AnnualScope, AnnualTheme};
 use crate::icons::{draw_icon, Icon};
 use crate::theme::{card_frame, pill_tag, primary_btn, segmented_bar, subtle_btn, Palette};
 
@@ -15,6 +15,7 @@ pub enum AnnualAction {
     RenderPoster,
     ExportPosterPng,
     ExportHtml,
+    SaveAiConfig,
     GenerateAiCommentary,
 }
 
@@ -25,6 +26,7 @@ pub fn render_annual_view(
     sessions: &[SessionSummary],
     magpie: Option<&MagpieStatus>,
     selected_model: &mut String,
+    ai_cfg: &mut AiProviderConfig,
     selected_year: &mut i32,
     scope: &mut AnnualScope,
     target_username: &mut String,
@@ -68,29 +70,120 @@ pub fn render_annual_view(
                                     ui.selectable_value(selected_year, y, format!("{y} 年"));
                                 }
                             });
-
-                        if let Some(mp) = magpie {
-                            ui.add_space(10.0);
-                            ui.label(RichText::new("AI 模型:").size(13.0).color(pal.text_secondary));
-                            egui::ComboBox::from_id_salt("annual_model_combo")
-                                .width(190.0)
-                                .selected_text(if selected_model.is_empty() {
-                                    "自动优选模型"
-                                } else {
-                                    selected_model.as_str()
-                                })
-                                .show_ui(ui, |ui| {
-                                    ui.selectable_value(selected_model, String::new(), "自动优选模型");
-                                    for m in &mp.models {
-                                        ui.selectable_value(
-                                            selected_model,
-                                            m.id.clone(),
-                                            format!("{} · {}", m.provider, m.display_name),
-                                        );
-                                    }
-                                });
-                        }
                     });
+
+                    ui.add_space(8.0);
+                    // AI 引擎直连配置（支持 DeepSeek 官方直连 / 任意 OpenAI 兼容接口 / 本机 Magpie）
+                    Frame::NONE
+                        .fill(pal.bg_subtle)
+                        .stroke(Stroke::new(1.0_f32, pal.hairline))
+                        .corner_radius(CornerRadius::same(12))
+                        .inner_margin(Margin::symmetric(12, 9))
+                        .show(ui, |ui| {
+                            let mut ai_changed = false;
+                            ui.horizontal_wrapped(|ui| {
+                                ui.label(RichText::new("AI 深度引擎:").size(12.5).color(pal.text_secondary).strong());
+                                if segmented_bar(
+                                    ui,
+                                    pal,
+                                    &mut ai_cfg.provider,
+                                    &[
+                                        (AiProviderKind::DeepSeek, "DeepSeek 直连"),
+                                        (AiProviderKind::CustomOpenAi, "自定义 API"),
+                                        (AiProviderKind::LocalMagpie, "本机 Magpie"),
+                                    ],
+                                ) {
+                                    if ai_cfg.provider == AiProviderKind::DeepSeek {
+                                        ai_cfg.base_url = "https://api.deepseek.com/v1".into();
+                                        if ai_cfg.model.trim().is_empty() || !ai_cfg.model.starts_with("deepseek") {
+                                            ai_cfg.model = "deepseek-chat".into();
+                                        }
+                                    }
+                                    ai_changed = true;
+                                }
+                            });
+                            ui.add_space(6.0);
+                            match ai_cfg.provider {
+                                AiProviderKind::DeepSeek => {
+                                    ui.horizontal(|ui| {
+                                        ui.label(RichText::new("API Key:").size(12.0).color(pal.text_secondary));
+                                        let resp = ui.add(
+                                            egui::TextEdit::singleline(&mut ai_cfg.api_key)
+                                                .password(true)
+                                                .desired_width(185.0)
+                                                .hint_text("粘贴 sk-...（本地保存）"),
+                                        );
+                                        if resp.changed() {
+                                            ai_changed = true;
+                                        }
+                                        let mut is_r1 = ai_cfg.model.contains("reasoner");
+                                        if ui.selectable_label(!is_r1, "V3 快速").clicked() && is_r1 {
+                                            ai_cfg.model = "deepseek-chat".into();
+                                            ai_changed = true;
+                                        }
+                                        if ui.selectable_label(is_r1, "R1 深度思考").clicked() && !is_r1 {
+                                            is_r1 = true;
+                                            let _ = is_r1;
+                                            ai_cfg.model = "deepseek-reasoner".into();
+                                            ai_changed = true;
+                                        }
+                                    });
+                                    ui.label(
+                                        RichText::new("普通电脑零环境配置：填好 DeepSeek Key 即可一键深度分析（推荐 R1 深度思考，洞察更犀利）")
+                                            .size(11.0)
+                                            .color(pal.text_muted),
+                                    );
+                                }
+                                AiProviderKind::CustomOpenAi => {
+                                    ui.horizontal(|ui| {
+                                        ui.label(RichText::new("Base URL:").size(12.0).color(pal.text_secondary));
+                                        if ui.add(egui::TextEdit::singleline(&mut ai_cfg.base_url).desired_width(210.0).hint_text("https://api.siliconflow.cn/v1")).changed() {
+                                            ai_changed = true;
+                                        }
+                                    });
+                                    ui.add_space(4.0);
+                                    ui.horizontal(|ui| {
+                                        ui.label(RichText::new("Model:").size(12.0).color(pal.text_secondary));
+                                        if ui.add(egui::TextEdit::singleline(&mut ai_cfg.model).desired_width(135.0).hint_text("deepseek-chat")).changed() {
+                                            ai_changed = true;
+                                        }
+                                        ui.label(RichText::new("Key:").size(12.0).color(pal.text_secondary));
+                                        if ui.add(egui::TextEdit::singleline(&mut ai_cfg.api_key).password(true).desired_width(120.0).hint_text("sk-...")).changed() {
+                                            ai_changed = true;
+                                        }
+                                    });
+                                }
+                                AiProviderKind::LocalMagpie => {
+                                    if let Some(mp) = magpie {
+                                        ui.horizontal(|ui| {
+                                            ui.label(RichText::new("Magpie 模型:").size(12.0).color(pal.text_secondary));
+                                            egui::ComboBox::from_id_salt("annual_model_combo")
+                                                .width(210.0)
+                                                .selected_text(if selected_model.is_empty() {
+                                                    "自动优选模型"
+                                                } else {
+                                                    selected_model.as_str()
+                                                })
+                                                .show_ui(ui, |ui| {
+                                                    ui.selectable_value(selected_model, String::new(), "自动优选模型");
+                                                    for m in &mp.models {
+                                                        ui.selectable_value(
+                                                            selected_model,
+                                                            m.id.clone(),
+                                                            format!("{} · {}", m.provider, m.display_name),
+                                                        );
+                                                    }
+                                                });
+                                        });
+                                    } else {
+                                        ui.label(RichText::new("未检测到本机 Magpie，建议切换上方「DeepSeek 直连」").size(11.5).color(pal.text_muted));
+                                    }
+                                }
+                            }
+                            if ai_changed {
+                                act = AnnualAction::SaveAiConfig;
+                            }
+                        });
 
                     ui.add_space(10.0);
                     let mode_changed = segmented_bar(
