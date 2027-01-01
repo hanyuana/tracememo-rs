@@ -42,67 +42,69 @@ impl Palette {
         match mode {
             ThemeMode::Light => Self {
                 is_dark: false,
+                // Apple macOS HIG System Grays & Semantic Colors
                 bg_canvas: Color32::from_rgb(245, 245, 247),
-                bg_sidebar: Color32::from_rgb(235, 237, 242),
+                bg_sidebar: Color32::from_rgb(236, 238, 242),
                 bg_nav_active: Color32::from_rgb(255, 255, 255),
-                bg_list: Color32::from_rgb(250, 250, 252),
+                bg_list: Color32::from_rgb(249, 249, 251),
                 bg_card: Color32::from_rgb(255, 255, 255),
-                bg_subtle: Color32::from_rgb(242, 244, 248),
-                hairline: Color32::from_rgba_unmultiplied(15, 23, 42, 16),
+                bg_subtle: Color32::from_rgb(238, 239, 243),
+                hairline: Color32::from_rgba_unmultiplied(0, 0, 0, 18),
                 shadow_soft: Shadow {
-                    offset: [0, 4],
-                    blur: 18,
+                    offset: [0, 3],
+                    blur: 22,
                     spread: 0,
-                    color: Color32::from_rgba_unmultiplied(15, 23, 42, 10),
+                    color: Color32::from_rgba_unmultiplied(0, 0, 0, 11),
                 },
                 shadow_pill: Shadow {
-                    offset: [0, 2],
-                    blur: 8,
+                    offset: [0, 1],
+                    blur: 6,
                     spread: 0,
-                    color: Color32::from_rgba_unmultiplied(15, 23, 42, 14),
+                    color: Color32::from_rgba_unmultiplied(0, 0, 0, 16),
                 },
-                text_primary: Color32::from_rgb(20, 24, 33),
-                text_secondary: Color32::from_rgb(82, 92, 112),
-                text_muted: Color32::from_rgb(140, 150, 168),
-                accent: Color32::from_rgb(7, 193, 96),
-                accent_soft: Color32::from_rgba_unmultiplied(7, 193, 96, 26),
-                ai_indigo: Color32::from_rgb(88, 80, 236),
-                ai_soft: Color32::from_rgba_unmultiplied(88, 80, 236, 22),
-                bubble_self: Color32::from_rgb(7, 193, 96),
+                text_primary: Color32::from_rgb(29, 29, 31),
+                text_secondary: Color32::from_rgb(110, 110, 115),
+                text_muted: Color32::from_rgb(134, 134, 139),
+                accent: Color32::from_rgb(0, 122, 255),
+                accent_soft: Color32::from_rgba_unmultiplied(0, 122, 255, 24),
+                ai_indigo: Color32::from_rgb(94, 92, 230),
+                ai_soft: Color32::from_rgba_unmultiplied(94, 92, 230, 22),
+                bubble_self: Color32::from_rgb(52, 199, 89),
                 bubble_self_text: Color32::WHITE,
                 bubble_peer: Color32::WHITE,
             },
             ThemeMode::Dark => Self {
                 is_dark: true,
-                bg_canvas: Color32::from_rgb(13, 16, 23),
-                bg_sidebar: Color32::from_rgb(18, 22, 32),
-                bg_nav_active: Color32::from_rgb(30, 38, 54),
-                bg_list: Color32::from_rgb(16, 20, 29),
-                bg_card: Color32::from_rgb(22, 28, 41),
-                bg_subtle: Color32::from_rgb(29, 36, 52),
-                hairline: Color32::from_rgba_unmultiplied(255, 255, 255, 18),
+                // Apple macOS Dark Mode System Grays
+                bg_canvas: Color32::from_rgb(22, 22, 24),
+                bg_sidebar: Color32::from_rgb(28, 28, 30),
+                bg_nav_active: Color32::from_rgb(44, 44, 46),
+                bg_list: Color32::from_rgb(26, 26, 28),
+                bg_card: Color32::from_rgb(36, 36, 38),
+                bg_subtle: Color32::from_rgb(48, 48, 52),
+                hairline: Color32::from_rgba_unmultiplied(255, 255, 255, 24),
                 shadow_soft: Shadow {
                     offset: [0, 6],
-                    blur: 20,
+                    blur: 24,
                     spread: 0,
-                    color: Color32::from_rgba_unmultiplied(0, 0, 0, 70),
+                    color: Color32::from_rgba_unmultiplied(0, 0, 0, 72),
                 },
                 shadow_pill: Shadow {
-                    offset: [0, 2],
-                    blur: 8,
+                    offset: [0, 1],
+                    blur: 6,
                     spread: 0,
-                    color: Color32::from_rgba_unmultiplied(0, 0, 0, 60),
+                    color: Color32::from_rgba_unmultiplied(0, 0, 0, 64),
                 },
-                text_primary: Color32::from_rgb(241, 245, 249),
-                text_secondary: Color32::from_rgb(160, 174, 196),
-                text_muted: Color32::from_rgb(104, 118, 142),
-                accent: Color32::from_rgb(16, 185, 129),
-                accent_soft: Color32::from_rgba_unmultiplied(16, 185, 129, 36),
-                ai_indigo: Color32::from_rgb(129, 140, 248),
-                ai_soft: Color32::from_rgba_unmultiplied(129, 140, 248, 34),
-                bubble_self: Color32::from_rgb(16, 158, 106),
+                text_primary: Color32::from_rgb(245, 245, 247),
+                text_secondary: Color32::from_rgb(174, 174, 178),
+                text_muted: Color32::from_rgb(142, 142, 147),
+                accent: Color32::from_rgb(10, 132, 255),
+                accent_soft: Color32::from_rgba_unmultiplied(10, 132, 255, 38),
+                ai_indigo: Color32::from_rgb(125, 122, 255),
+                ai_soft: Color32::from_rgba_unmultiplied(125, 122, 255, 34),
+                bubble_self: Color32::from_rgb(48, 209, 88),
                 bubble_self_text: Color32::WHITE,
-                bubble_peer: Color32::from_rgb(26, 33, 48),
+                bubble_peer: Color32::from_rgb(44, 44, 46),
             },
         }
     }
@@ -198,8 +200,54 @@ pub fn card_frame(pal: &Palette) -> Frame {
         .fill(pal.bg_card)
         .stroke(Stroke::new(1.0_f32, pal.hairline))
         .shadow(pal.shadow_soft)
-        .corner_radius(CornerRadius::same(16))
+        .corner_radius(CornerRadius::same(18))
         .inner_margin(Margin::same(20))
+}
+
+/// macOS 风格分段胶囊控制器（Apple HIG Segmented Control）
+pub fn segmented_bar<T: Copy + PartialEq>(
+    ui: &mut Ui,
+    pal: &Palette,
+    current: &mut T,
+    options: &[(T, &str)],
+) -> bool {
+    let mut changed = false;
+    Frame::NONE
+        .fill(pal.bg_subtle)
+        .stroke(Stroke::new(1.0_f32, pal.hairline))
+        .corner_radius(CornerRadius::same(10))
+        .inner_margin(Margin::same(3))
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 3.0;
+                for &(val, label) in options {
+                    let active = *current == val;
+                    let mut seg = Frame::NONE
+                        .fill(if active { pal.bg_nav_active } else { Color32::TRANSPARENT })
+                        .corner_radius(CornerRadius::same(7))
+                        .inner_margin(Margin::symmetric(11, 5));
+                    if active {
+                        seg = seg.shadow(pal.shadow_pill);
+                    }
+                    let resp = seg
+                        .show(ui, |ui| {
+                            ui.label(
+                                RichText::new(label)
+                                    .size(12.5)
+                                    .color(if active { pal.text_primary } else { pal.text_secondary })
+                                    .strong(),
+                            );
+                        })
+                        .response
+                        .interact(egui::Sense::click());
+                    if resp.clicked() && !active {
+                        *current = val;
+                        changed = true;
+                    }
+                }
+            });
+        });
+    changed
 }
 
 pub fn draw_avatar(ui: &mut Ui, label: &str, size: f32, is_group: bool) {
@@ -247,21 +295,21 @@ pub fn pill_tag(ui: &mut Ui, text: &str, bg: Color32, fg: Color32) {
 
 pub fn primary_btn(ui: &mut Ui, pal: &Palette, text: &str) -> egui::Response {
     ui.add(
-        egui::Button::new(RichText::new(text).color(Color32::WHITE).strong().size(13.5))
+        egui::Button::new(RichText::new(text).color(Color32::WHITE).strong().size(13.0))
             .fill(pal.accent)
             .stroke(Stroke::NONE)
-            .corner_radius(CornerRadius::same(10))
-            .min_size(Vec2::new(0.0, 36.0)),
+            .corner_radius(CornerRadius::same(99))
+            .min_size(Vec2::new(0.0, 34.0)),
     )
 }
 
 pub fn subtle_btn(ui: &mut Ui, pal: &Palette, text: &str) -> egui::Response {
     ui.add(
-        egui::Button::new(RichText::new(text).color(pal.text_primary).size(13.0))
-            .fill(pal.bg_subtle)
+        egui::Button::new(RichText::new(text).color(pal.text_primary).size(12.5))
+            .fill(pal.bg_card)
             .stroke(Stroke::new(1.0_f32, pal.hairline))
-            .corner_radius(CornerRadius::same(10))
-            .min_size(Vec2::new(0.0, 34.0)),
+            .corner_radius(CornerRadius::same(99))
+            .min_size(Vec2::new(0.0, 32.0)),
     )
 }
 

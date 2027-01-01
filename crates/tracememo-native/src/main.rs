@@ -489,51 +489,67 @@ impl TraceMemoNativeApp {
                 });
                 ui.add_space(20.0);
 
-                for (tab, icon, label) in [
-                    (NavTab::Archive, Icon::Chat, "对话档案"),
-                    (NavTab::Annual, Icon::Sparkle, "年终总结"),
-                    (NavTab::Poster, Icon::Poster, "群聊总结与海报"),
-                    (NavTab::Ask, Icon::Sparkle, "问问迹忆"),
-                    (NavTab::Monitor, Icon::Lock, "监控与入库"),
-                    (NavTab::Memory, Icon::Memory, "记忆与性能"),
+                for (section, items) in [
+                    (
+                        "回忆与洞察",
+                        vec![
+                            (NavTab::Archive, Icon::Chat, "对话档案"),
+                            (NavTab::Annual, Icon::Sparkle, "年终总结"),
+                            (NavTab::Poster, Icon::Poster, "群聊总结与海报"),
+                            (NavTab::Ask, Icon::Sparkle, "问问迹忆"),
+                        ],
+                    ),
+                    (
+                        "本地引擎",
+                        vec![
+                            (NavTab::Monitor, Icon::Lock, "监控与入库"),
+                            (NavTab::Memory, Icon::Memory, "记忆与性能"),
+                        ],
+                    ),
                 ] {
-                    let active = self.tab == tab;
-                    let mut item_frame = Frame::NONE
-                        .fill(if active { pal.bg_nav_active } else { Color32::TRANSPARENT })
-                        .corner_radius(CornerRadius::same(10))
-                        .inner_margin(Margin::symmetric(12, 9));
-                    if active {
-                        item_frame = item_frame.shadow(pal.shadow_pill).stroke(Stroke::new(1.0_f32, pal.hairline));
+                    ui.add_space(4.0);
+                    ui.label(RichText::new(section).size(10.5).color(pal.text_muted).strong());
+                    ui.add_space(4.0);
+                    for (tab, icon, label) in items {
+                        let active = self.tab == tab;
+                        let mut item_frame = Frame::NONE
+                            .fill(if active { pal.bg_nav_active } else { Color32::TRANSPARENT })
+                            .corner_radius(CornerRadius::same(10))
+                            .inner_margin(Margin::symmetric(12, 8));
+                        if active {
+                            item_frame = item_frame.shadow(pal.shadow_pill).stroke(Stroke::new(1.0_f32, pal.hairline));
+                        }
+                        let resp = item_frame
+                            .show(ui, |ui| {
+                                ui.set_width(ui.available_width());
+                                ui.horizontal(|ui| {
+                                    draw_icon(ui, icon, 15.5, if active { pal.accent } else { pal.text_secondary });
+                                    ui.label(
+                                        RichText::new(label)
+                                            .size(13.0)
+                                            .color(if active { pal.text_primary } else { pal.text_secondary })
+                                            .strong(),
+                                    );
+                                });
+                            })
+                            .response
+                            .interact(egui::Sense::click());
+                        if resp.clicked() {
+                            self.tab = tab;
+                            if tab == NavTab::Poster {
+                                self.request_studio_refresh(self.poster_tex.is_none(), ctx);
+                            }
+                            if tab == NavTab::Memory {
+                                self.refresh_memory_snapshot();
+                            }
+                            if tab == NavTab::Monitor {
+                                self.warehouse_stats = self.bridge.core.warehouse.stats();
+                                self.member_events = self.bridge.core.warehouse.list_member_events(60);
+                            }
+                        }
+                        ui.add_space(2.5);
                     }
-                    let resp = item_frame
-                        .show(ui, |ui| {
-                            ui.set_width(ui.available_width());
-                            ui.horizontal(|ui| {
-                                draw_icon(ui, icon, 16.0, if active { pal.accent } else { pal.text_secondary });
-                                ui.label(
-                                    RichText::new(label)
-                                        .size(13.5)
-                                        .color(if active { pal.text_primary } else { pal.text_secondary })
-                                        .strong(),
-                                );
-                            });
-                        })
-                        .response
-                        .interact(egui::Sense::click());
-                    if resp.clicked() {
-                        self.tab = tab;
-                        if tab == NavTab::Poster {
-                            self.request_studio_refresh(self.poster_tex.is_none(), ctx);
-                        }
-                        if tab == NavTab::Memory {
-                            self.refresh_memory_snapshot();
-                        }
-                        if tab == NavTab::Monitor {
-                            self.warehouse_stats = self.bridge.core.warehouse.stats();
-                            self.member_events = self.bridge.core.warehouse.list_member_events(60);
-                        }
-                    }
-                    ui.add_space(3.0);
+                    ui.add_space(8.0);
                 }
 
                 ui.with_layout(Layout::bottom_up(Align::Min), |ui| {

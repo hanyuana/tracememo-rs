@@ -57,6 +57,11 @@ pub struct AnnualReport {
     pub received_messages: usize,
     pub total_chars: usize,
     pub active_days: usize,
+    /// 最长连续不断聊天天数（Streak）
+    pub max_streak_days: usize,
+    /// 双向互动标签（如「双向奔赴」「主动发起者」「温暖倾听者」）
+    pub reciprocity_label: String,
+    pub weekend_messages: usize,
     pub monthly_counts: [usize; 12],
     pub hourly_counts: [usize; 24],
     pub night_owl_count: usize,
@@ -104,17 +109,20 @@ impl AnnualReport {
             .map(|(n, c, _, _)| format!("{n}({c}条)"))
             .collect();
         let mut text = format!(
-            "年份：{} 年\n范围：{}\n总消息：{} 条（发出 {} / 收到 {}），总字数约 {} 字，活跃 {} 天\n\
-             最忙月份：{peak_m}；最活跃时段：{peak_h}；深夜（23:00-05:00）消息：{} 条\n\
+            "年份：{} 年\n范围：{}\n总消息：{} 条（发出 {} / 收到 {}，互动节奏：{}），总字数约 {} 字，活跃 {} 天，最长连续不断联 {} 天\n\
+             最忙月份：{peak_m}；最活跃时段：{peak_h}；深夜（23:00-05:00）消息：{} 条；周末消息：{} 条\n\
              单日峰值：{}\n年度人设：{}（{}）\n年度 Top 榜：{}\n年度热词：{}",
             self.year,
             self.scope_title,
             self.total_messages,
             self.sent_messages,
             self.received_messages,
+            self.reciprocity_label,
             self.total_chars,
             self.active_days,
+            self.max_streak_days,
             self.night_owl_count,
+            self.weekend_messages,
             self.busiest_day
                 .as_ref()
                 .map(|(d, c)| format!("{d}（{c}条）"))
@@ -265,6 +273,9 @@ pub fn build_annual_report(
                 report.hourly_counts[hi] += 1;
                 let day_str = dt.format("%Y-%m-%d").to_string();
                 *day_counts.entry(day_str).or_insert(0) += 1;
+                if matches!(dt.weekday(), chrono::Weekday::Sat | chrono::Weekday::Sun) {
+                    report.weekend_messages += 1;
+                }
 
                 let is_night = hi >= 23 || hi < 5;
                 if is_night {
@@ -328,6 +339,35 @@ pub fn build_annual_report(
     }
 
     report.active_days = day_counts.len();
+    // 计算全年最长连续聊天天数（Streak）
+    let mut ordinals: Vec<u32> = day_counts
+        .keys()
+        .filter_map(|s| chrono::NaiveDate::parse_from_str(s, "%Y-%m-%d").ok())
+        .map(|d| d.ordinal())
+        .collect();
+    ordinals.sort_unstable();
+    ordinals.dedup();
+    let (mut cur_s, mut max_s, mut prev_o) = (0usize, 0usize, 0u32);
+    for o in ordinals {
+        if prev_o > 0 && o == prev_o + 1 {
+            cur_s += 1;
+        } else {
+            cur_s = 1;
+        }
+        max_s = max_s.max(cur_s);
+        prev_o = o;
+    }
+    report.max_streak_days = max_s;
+
+    let sent_ratio = report.sent_messages as f32 / report.total_messages.max(1) as f32;
+    report.reciprocity_label = if (0.38..=0.62).contains(&sent_ratio) {
+        "双向奔赴 · 有来有往".into()
+    } else if sent_ratio > 0.62 {
+        "热忱发起者 · 主动分享".into()
+    } else {
+        "温暖倾听者 · 备受信任".into()
+    };
+
     report.busiest_day = day_counts
         .into_iter()
         .max_by_key(|(_, c)| *c);
@@ -534,6 +574,12 @@ pub fn render_annual_poster(report: &AnnualReport, theme: AnnualTheme) -> Result
     let mut mem_lines: Vec<String> = Vec::new();
     if let Some((day, c)) = &report.busiest_day {
         mem_lines.push(format!("最热闹的一天：{day}，共聊了 {c} 条消息"));
+    }
+    if report.max_streak_days >= 2 {
+        mem_lines.push(format!(
+            "全年最长连续不断联 {} 天 · 互动节奏：{}",
+            report.max_streak_days, report.reciprocity_label
+        ));
     }
     if let Some((t, who, txt)) = &report.first_msg {
         mem_lines.push(format!("新年第一句话（{t} · {}）：{}", trunc(who, 8), txt));

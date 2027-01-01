@@ -7,7 +7,7 @@ use tracememo_magpie::MagpieStatus;
 
 use crate::annual_report::{AnnualReport, AnnualScope, AnnualTheme};
 use crate::icons::{draw_icon, Icon};
-use crate::theme::{card_frame, pill_tag, primary_btn, subtle_btn, Palette};
+use crate::theme::{card_frame, pill_tag, primary_btn, segmented_bar, subtle_btn, Palette};
 
 pub enum AnnualAction {
     None,
@@ -92,37 +92,37 @@ pub fn render_annual_view(
                         }
                     });
 
-                    ui.add_space(8.0);
-                    ui.horizontal_wrapped(|ui| {
-                        ui.label(RichText::new("统计模式:").size(13.0).color(pal.text_secondary));
-                        for mode in [
-                            AnnualScope::AllFriendsOnly,
-                            AnnualScope::AllWechat,
-                            AnnualScope::SingleFriend,
-                            AnnualScope::SingleGroup,
-                        ] {
-                            if ui.selectable_label(*scope == mode, mode.label()).clicked() {
-                                *scope = mode;
-                                target_search.clear();
-                                if matches!(mode, AnnualScope::SingleFriend | AnnualScope::SingleGroup) {
-                                    let want_group = mode == AnnualScope::SingleGroup;
-                                    let valid = sessions.iter().any(|s| {
-                                        s.username == *target_username
-                                            && (s.is_group || s.username.ends_with("@chatroom")) == want_group
-                                    });
-                                    if !valid {
-                                        if let Some(first) = sessions.iter().find(|s| {
-                                            (s.is_group || s.username.ends_with("@chatroom")) == want_group
-                                                && !s.username.starts_with("gh_")
-                                                && !s.username.starts_with("weixin")
-                                        }) {
-                                            *target_username = first.username.clone();
-                                        }
-                                    }
+                    ui.add_space(10.0);
+                    let mode_changed = segmented_bar(
+                        ui,
+                        pal,
+                        scope,
+                        &[
+                            (AnnualScope::AllFriendsOnly, "仅好友私聊"),
+                            (AnnualScope::AllWechat, "全部微信"),
+                            (AnnualScope::SingleFriend, "单个好友"),
+                            (AnnualScope::SingleGroup, "单个群聊"),
+                        ],
+                    );
+                    if mode_changed {
+                        target_search.clear();
+                        if matches!(*scope, AnnualScope::SingleFriend | AnnualScope::SingleGroup) {
+                            let want_group = *scope == AnnualScope::SingleGroup;
+                            let valid = sessions.iter().any(|s| {
+                                s.username == *target_username
+                                    && (s.is_group || s.username.ends_with("@chatroom")) == want_group
+                            });
+                            if !valid {
+                                if let Some(first) = sessions.iter().find(|s| {
+                                    (s.is_group || s.username.ends_with("@chatroom")) == want_group
+                                        && !s.username.starts_with("gh_")
+                                        && !s.username.starts_with("weixin")
+                                }) {
+                                    *target_username = first.username.clone();
                                 }
                             }
                         }
-                    });
+                    }
 
                     if matches!(*scope, AnnualScope::SingleFriend | AnnualScope::SingleGroup) {
                         let want_group = *scope == AnnualScope::SingleGroup;
@@ -166,18 +166,19 @@ pub fn render_annual_view(
 
                     ui.add_space(10.0);
                     ui.horizontal(|ui| {
-                        ui.label(RichText::new("海报主题:").size(13.0).color(pal.text_secondary));
-                        for t in [
-                            AnnualTheme::MidnightStar,
-                            AnnualTheme::PaperReceipt,
-                            AnnualTheme::EmeraldFresh,
-                        ] {
-                            if ui.selectable_label(*theme == t, t.label()).clicked() {
-                                *theme = t;
-                                if report.is_some() {
-                                    act = AnnualAction::RenderPoster;
-                                }
-                            }
+                        ui.label(RichText::new("海报主题:").size(12.5).color(pal.text_secondary));
+                        if segmented_bar(
+                            ui,
+                            pal,
+                            theme,
+                            &[
+                                (AnnualTheme::MidnightStar, "暗夜星光"),
+                                (AnnualTheme::PaperReceipt, "纸上往来"),
+                                (AnnualTheme::EmeraldFresh, "清风翠竹"),
+                            ],
+                        ) && report.is_some()
+                        {
+                            act = AnnualAction::RenderPoster;
                         }
                     });
 
@@ -230,21 +231,24 @@ pub fn render_annual_view(
                     // 核心数据 4 宫格
                     ui.columns(4, |c| {
                         mini_kpi(&mut c[0], pal, "全年消息", &format!("{}", r.total_messages));
-                        mini_kpi(&mut c[1], pal, "累计字数", &format!("{}", r.total_chars));
+                        mini_kpi(&mut c[1], pal, "最长连续不断联", &format!("{} 天", r.max_streak_days));
                         mini_kpi(&mut c[2], pal, "活跃天数", &format!("{} 天", r.active_days));
                         mini_kpi(&mut c[3], pal, "深夜消息", &format!("{} 条", r.night_owl_count));
                     });
 
                     ui.add_space(12.0);
                     card_frame(pal).show(ui, |ui| {
-                        ui.horizontal(|ui| {
+                        ui.horizontal_wrapped(|ui| {
                             pill_tag(ui, &format!("年度称号 · {}", r.persona_title), pal.ai_soft, pal.ai_indigo);
-                            ui.label(RichText::new(&r.persona_desc).size(13.0).color(pal.text_secondary));
+                            if !r.reciprocity_label.is_empty() {
+                                pill_tag(ui, &r.reciprocity_label, pal.accent_soft, pal.accent);
+                            }
+                            ui.label(RichText::new(&r.persona_desc).size(12.5).color(pal.text_secondary));
                         });
                         if let Some((day, cnt)) = &r.busiest_day {
                             ui.add_space(6.0);
                             ui.label(
-                                RichText::new(format!("最热闹的一天：{day}（共 {cnt} 条消息）"))
+                                RichText::new(format!("最热闹的一天：{day}（共 {cnt} 条消息） · 周末活跃 {} 条", r.weekend_messages))
                                     .size(12.5)
                                     .color(pal.text_primary),
                             );
@@ -256,6 +260,30 @@ pub fn render_annual_view(
                                     .color(pal.text_muted),
                             );
                         }
+                        // 随机时光机明信片（从全年真实聊天切片里抽取高光一句）
+                        if !r.ai_samples.is_empty() {
+                            ui.add_space(8.0);
+                            let idx_id = ui.make_persistent_id("annual_time_machine_idx");
+                            let mut cur_idx: usize = ui.data_mut(|d| d.get_temp(idx_id).unwrap_or(0));
+                            let sample = &r.ai_samples[cur_idx % r.ai_samples.len()];
+                            Frame::NONE
+                                .fill(pal.bg_subtle)
+                                .corner_radius(CornerRadius::same(12))
+                                .inner_margin(Margin::symmetric(12, 8))
+                                .show(ui, |ui| {
+                                    ui.horizontal(|ui| {
+                                        pill_tag(ui, "时光机明信片", pal.accent_soft, pal.accent);
+                                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                            if subtle_btn(ui, pal, "换一条记忆").clicked() {
+                                                cur_idx = (cur_idx + 1) % r.ai_samples.len();
+                                                ui.data_mut(|d| d.insert_temp(idx_id, cur_idx));
+                                            }
+                                        });
+                                    });
+                                    ui.add_space(4.0);
+                                    ui.label(RichText::new(sample).size(12.5).color(pal.text_primary));
+                                });
+                        }
                     });
 
                     if !r.ai_commentary.trim().is_empty() {
@@ -265,6 +293,11 @@ pub fn render_annual_view(
                                 draw_icon(ui, Icon::Sparkle, 16.0, pal.ai_indigo);
                                 ui.label(RichText::new("AI 深度年度分析").size(14.5).color(pal.text_primary).strong());
                                 pill_tag(ui, "已同步至海报与 HTML", pal.ai_soft, pal.ai_indigo);
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    if subtle_btn(ui, pal, "复制全文").clicked() {
+                                        ui.ctx().copy_text(r.ai_commentary.clone());
+                                    }
+                                });
                             });
                             ui.add_space(8.0);
                             ui.label(RichText::new(&r.ai_commentary).size(13.0).color(pal.text_primary));
