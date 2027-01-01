@@ -24,8 +24,10 @@ pub struct AiProviderConfig {
     pub model: String,
     /// DeepSeek V4.1 Flash / V4 Pro 思考模式开关
     pub enable_thinking: bool,
-    /// true = 超详细深度长文（2000字+，喂入最多 260 条高信号原话）；false = 精炼版（800字）
+    /// true = 超详细深度长文（2000字+）；false = 精炼版（800字）
     pub deep_mode: bool,
+    /// 送给 AI 的原话采样上限：90(精炼) / 260(深度) / 1000(极限全析)
+    pub max_samples: usize,
 }
 
 impl Default for AiProviderConfig {
@@ -37,6 +39,7 @@ impl Default for AiProviderConfig {
             model: "deepseek-flash".into(),
             enable_thinking: true,
             deep_mode: true,
+            max_samples: 1000,
         }
     }
 }
@@ -93,7 +96,7 @@ pub async fn call_openai_compatible_chat(
     };
 
     let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(210))
+        .timeout(std::time::Duration::from_secs(300))
         .build()?;
     let mut body = serde_json::json!({
         "model": model,
@@ -303,7 +306,7 @@ impl Default for AnnualReport {
 }
 
 impl AnnualReport {
-    pub fn format_for_llm(&self, deep_mode: bool) -> String {
+    pub fn format_for_llm(&self, max_samples: usize) -> String {
         let peak_m = self
             .monthly_counts
             .iter()
@@ -390,12 +393,23 @@ impl AnnualReport {
             ));
         }
         if !self.ai_samples.is_empty() {
-            let cap = if deep_mode { 260 } else { 90 };
-            text.push_str(&format!(
-                "\n\n【高信号真实聊天原话切片（共 {} 条，按时间轴与信息密度精选）】：\n",
-                self.ai_samples.len().min(cap)
-            ));
+            let cap = max_samples.clamp(50, 1000);
+            let mut chosen: Vec<&str> = Vec::new();
+            let mut chars_acc = 0usize;
             for s in self.ai_samples.iter().take(cap) {
+                let c = s.chars().count();
+                if chars_acc + c > 72_000 {
+                    break;
+                }
+                chars_acc += c;
+                chosen.push(s.as_str());
+            }
+            text.push_str(&format!(
+                "\n\n【高信号真实聊天原话切片（共 {} 条，约 {} 字，按时间轴与信息密度精选）】：\n",
+                chosen.len(),
+                chars_acc
+            ));
+            for s in chosen {
                 text.push_str("- ");
                 text.push_str(s);
                 text.push('\n');
@@ -405,7 +419,7 @@ impl AnnualReport {
     }
 
     /// 专门打包「只属于我本人」的发言数据与原话切片，供 AI 做深度自我剖析
-    pub fn format_self_for_llm(&self, deep_mode: bool) -> String {
+    pub fn format_self_for_llm(&self, max_samples: usize) -> String {
         let sp = &self.self_portrait;
         let q_rate = sp.question_msgs as f32 / sp.self_text_msgs.max(1) as f32 * 100.0;
         let e_rate = sp.exclaim_msgs as f32 / sp.self_text_msgs.max(1) as f32 * 100.0;
@@ -451,12 +465,23 @@ impl AnnualReport {
             if styles.is_empty() { "单会话模式".into() } else { styles.join("；") },
         );
         if !sp.self_samples.is_empty() {
-            let cap = if deep_mode { 260 } else { 85 };
-            out.push_str(&format!(
-                "\n\n【以下全部是「我本人亲口发出」的高信号真实原话（共 {} 条，不含他人发言）】：\n",
-                sp.self_samples.len().min(cap)
-            ));
+            let cap = max_samples.clamp(50, 1000);
+            let mut chosen: Vec<&str> = Vec::new();
+            let mut chars_acc = 0usize;
             for s in sp.self_samples.iter().take(cap) {
+                let c = s.chars().count();
+                if chars_acc + c > 72_000 {
+                    break;
+                }
+                chars_acc += c;
+                chosen.push(s.as_str());
+            }
+            out.push_str(&format!(
+                "\n\n【以下全部是「我本人亲口发出」的高信号真实原话（共 {} 条，约 {} 字，不含他人发言）】：\n",
+                chosen.len(),
+                chars_acc
+            ));
+            for s in chosen {
                 out.push_str("- ");
                 out.push_str(s);
                 out.push('\n');
@@ -583,10 +608,10 @@ pub fn build_annual_report(
     let mut day_counts: HashMap<String, usize> = HashMap::new();
     let mut rank_map: HashMap<String, (usize, usize, usize)> = HashMap::new();
     let mut sampled_texts: Vec<String> = Vec::new();
-    // 自适应高密度采样上限：本周/本月单月最多采 130 条，全年每月最多采 24 条（总计 ~260 条）
+    // 自适应高密度采样上限：本周/本月单月最多采 1000 条，全年每月最多采 90 条（总计最高 ~1000 条）
     let bucket_cap: usize = match period {
-        ReportPeriod::ThisWeek | ReportPeriod::ThisMonth => 130,
-        ReportPeriod::ThisYear | ReportPeriod::CustomYear => 24,
+        ReportPeriod::ThisWeek | ReportPeriod::ThisMonth => 1000,
+        ReportPeriod::ThisYear | ReportPeriod::CustomYear => 90,
     };
     let mut monthly_samples: [Vec<(usize, String)>; 12] = Default::default();
     // 纯「我本人」发言采样器（用于深度自我剖析，严格排除他人发言）

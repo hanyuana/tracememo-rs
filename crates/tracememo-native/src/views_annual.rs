@@ -201,16 +201,21 @@ pub fn render_annual_view(
                             }
                             ui.add_space(6.0);
                             ui.horizontal_wrapped(|ui| {
-                                ui.label(RichText::new("报告深度:").size(12.0).color(pal.text_secondary));
+                                ui.label(RichText::new("分析深度:").size(12.0).color(pal.text_secondary));
+                                if !matches!(ai_cfg.max_samples, 90 | 260 | 1000) {
+                                    ai_cfg.max_samples = if ai_cfg.deep_mode { 1000 } else { 90 };
+                                }
                                 if segmented_bar(
                                     ui,
                                     pal,
-                                    &mut ai_cfg.deep_mode,
+                                    &mut ai_cfg.max_samples,
                                     &[
-                                        (false, "精炼版 (800字)"),
-                                        (true, "超详细长文 (2000字+ · 260条原话)"),
+                                        (90, "精炼 (90条)"),
+                                        (260, "深度 (260条)"),
+                                        (1000, "极限全析 (1000条)"),
                                     ],
                                 ) {
+                                    ai_cfg.deep_mode = ai_cfg.max_samples >= 200;
                                     ai_changed = true;
                                 }
                             });

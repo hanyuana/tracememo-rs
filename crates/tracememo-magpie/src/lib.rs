@@ -57,7 +57,7 @@ impl Default for MagpieGatewayClient {
 impl MagpieGatewayClient {
     pub fn new() -> Self {
         let http = Client::builder()
-            .timeout(Duration::from_secs(180))
+            .timeout(Duration::from_secs(300))
             .no_proxy()
             .build()
             .unwrap_or_else(|_| Client::new());

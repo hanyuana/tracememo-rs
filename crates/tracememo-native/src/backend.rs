@@ -335,7 +335,13 @@ impl BackendBridge {
         let core = Arc::clone(&self.core);
         let tx = self.tx.clone();
         self.rt.spawn(async move {
-            let sys = if ai_cfg.deep_mode {
+            let cap = if ai_cfg.max_samples == 0 {
+                if ai_cfg.deep_mode { 260 } else { 90 }
+            } else {
+                ai_cfg.max_samples
+            };
+            let is_deep = cap >= 200;
+            let sys = if is_deep {
                 "你是顶级人物特稿作家与深度心理洞察师，正在为用户撰写一份极其详尽、令人起鸡皮疙瘩的超详细深度报告（2000~2800 字）。\n\
                  写作铁律：\n\
                  1. 严禁空洞鸡汤与公文套话（禁止写『时光飞逝』『收获满满』『值得铭记』等废话）！\n\
@@ -358,7 +364,7 @@ impl BackendBridge {
                  3. 严格按以下 5 个章节分段输出：【年度关键词与定调】【主线与高光切片】【人际磁场与核心圈层】【深夜与隐形人格】【写给下一阶段的真心话】。\n\
                  4. 所有事实、人名、数字必须严格来自输入档案，绝不编造。"
             };
-            let usr = report.format_for_llm(ai_cfg.deep_mode);
+            let usr = report.format_for_llm(cap);
             let res = match ai_cfg.provider {
                 crate::annual_report::AiProviderKind::LocalMagpie => core
                     .magpie
@@ -388,7 +394,13 @@ impl BackendBridge {
         let core = Arc::clone(&self.core);
         let tx = self.tx.clone();
         self.rt.spawn(async move {
-            let sys = if ai_cfg.deep_mode {
+            let cap = if ai_cfg.max_samples == 0 {
+                if ai_cfg.deep_mode { 260 } else { 90 }
+            } else {
+                ai_cfg.max_samples
+            };
+            let is_deep = cap >= 200;
+            let sys = if is_deep {
                 "你是顶级荣格心理分析师、行为语言学家，同时也像一位非常懂用户的挚友。\n\
                  你收到的全部原话切片（最多 260 条）都【严格只来自用户本人发出的微信记录】（不含他人发言）。\n\
                  请撰写一份极其详尽、令人有『被彻底看透』感的超详细深度自我剖析长文（2000~2800 字）。\n\
@@ -414,7 +426,7 @@ impl BackendBridge {
                  3. 严格按以下 6 个章节分段输出：【核心人格底色与能量画像】【语言指纹与潜意识口头禅】【你的多面切换：对不同人的真实状态】【情绪潮汐与深夜真实的你】【看不见的 2 个思维盲区】【给自己的 3 条进化处方】。\n\
                  4. 所有事实、人名、数字、原话必须严格来自输入档案，绝不编造。"
             };
-            let usr = report.format_self_for_llm(ai_cfg.deep_mode);
+            let usr = report.format_self_for_llm(cap);
             let res = match ai_cfg.provider {
                 crate::annual_report::AiProviderKind::LocalMagpie => core
                     .magpie
