@@ -483,10 +483,10 @@ pub fn render_memory_bento_view(
                         .corner_radius(CornerRadius::same(12))
                         .inner_margin(Margin::symmetric(14, 12))
                         .show(ui, |ui| {
+                            ui.set_width(ui.available_width());
                             ui.horizontal(|ui| {
                                 pill_tag(ui, f.kind.as_str(), pal.ai_soft, pal.ai_indigo);
-                                ui.label(RichText::new(&f.subject).size(14.0).color(pal.text_primary).strong());
-                                ui.label(RichText::new(&f.fact).size(13.5).color(pal.text_secondary));
+                                ui.label(RichText::new(&f.subject).size(13.5).color(pal.text_primary).strong());
                                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                     if subtle_btn(ui, pal, "移除").clicked() {
                                         act = StudioAction::DeleteFact(f.id);
@@ -496,6 +496,8 @@ pub fn render_memory_bento_view(
                                     }
                                 });
                             });
+                            ui.add_space(4.0);
+                            ui.label(RichText::new(&f.fact).size(13.0).color(pal.text_secondary));
                         });
                     ui.add_space(8.0);
                 }
