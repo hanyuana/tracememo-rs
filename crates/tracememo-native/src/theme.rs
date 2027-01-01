@@ -147,6 +147,8 @@ pub fn apply_theme(ctx: &egui::Context, mode: ThemeMode) -> Palette {
     visuals.panel_fill = pal.bg_canvas;
     visuals.window_fill = pal.bg_card;
     visuals.window_stroke = Stroke::new(1.0_f32, pal.hairline);
+    visuals.window_shadow = pal.shadow_soft;
+    visuals.popup_shadow = pal.shadow_soft;
     visuals.extreme_bg_color = pal.bg_subtle;
     visuals.faint_bg_color = pal.bg_subtle;
     visuals.resize_corner_size = 0.0;

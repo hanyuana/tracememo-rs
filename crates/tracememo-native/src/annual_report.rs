@@ -615,7 +615,7 @@ pub fn build_annual_report(
                             score += 10;
                         }
                         let role = if m.is_self {
-                            format!("我→{}", trunc(&rank_key, 6))
+                            format!("我→{}", trunc(&sess.display_name, 6))
                         } else {
                             trunc(&rank_key, 8)
                         };
@@ -907,9 +907,13 @@ pub fn render_annual_poster(report: &AnnualReport, theme: AnnualTheme) -> Result
 
     // 2.5) 双人关系档案卡片（单好友模式专属）
     if let Some(d) = &report.duo {
-        let total_init = (d.my_initiations + d.peer_initiations).max(1) as f32;
-        let my_w = ((d.my_initiations as f32 / total_init) * 440.0).round().max(12.0) as u32;
-        let peer_w = 440u32.saturating_sub(my_w).max(12);
+        let (my_w, peer_w) = if d.my_initiations == 0 && d.peer_initiations == 0 {
+            (220u32, 220u32)
+        } else {
+            let total_init = (d.my_initiations + d.peer_initiations).max(1) as f32;
+            let mw = ((d.my_initiations as f32 / total_init) * 440.0).round().max(12.0) as u32;
+            (mw, 440u32.saturating_sub(mw).max(12))
+        };
         blocks.push_str(&format!(
             r##"<rect x="28" y="{y}" width="704" height="168" rx="18" fill="{card_bg}" stroke="{card_stroke}"/>
             <text x="54" y="{}" font-size="17" fill="{title_c}" font-weight="bold">双人关系档案 · 默契度 {} 分</text>

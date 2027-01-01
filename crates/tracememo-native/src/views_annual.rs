@@ -502,6 +502,7 @@ pub fn render_annual_view(
                             ui.label(RichText::new("年度高频热词").size(14.0).color(pal.text_primary).strong());
                             ui.add_space(6.0);
                             ui.horizontal_wrapped(|ui| {
+                                ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
                                 for (w, c) in r.top_keywords.iter().take(18) {
                                     pill_tag(ui, &format!("{w} · {c}"), pal.accent_soft, pal.accent);
                                 }
