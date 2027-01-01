@@ -8,6 +8,7 @@ use tracememo_magpie::MagpieStatus;
 use crate::annual_report::{
     AiProviderConfig, AiProviderKind, AnnualReport, AnnualScope, AnnualTheme, ReportPeriod,
 };
+use crate::full_history::FullPmVault;
 use crate::icons::{draw_icon, Icon};
 use crate::theme::{card_frame, pill_tag, primary_btn, segmented_bar, subtle_btn, Palette};
 
@@ -20,6 +21,12 @@ pub enum AnnualAction {
     SaveAiConfig,
     GenerateAiCommentary,
     GenerateSelfProfile,
+    FullPmStartIndex,
+    FullPmPauseIndex,
+    FullPmSynthLife,
+    FullPmSynthSelf,
+    FullPmExportHtml,
+    FullPmClearCache,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -42,6 +49,10 @@ pub fn render_annual_view(
     report: Option<&AnnualReport>,
     poster_tex: Option<&TextureHandle>,
     saved_hint: Option<&str>,
+    full_vault: &FullPmVault,
+    full_indexing: bool,
+    full_synthesizing: bool,
+    full_progress: &str,
 ) -> AnnualAction {
     let mut act = AnnualAction::None;
 
@@ -74,6 +85,7 @@ pub fn render_annual_view(
                                 (ReportPeriod::ThisMonth, "本月总结"),
                                 (ReportPeriod::ThisYear, "本年总结"),
                                 (ReportPeriod::CustomYear, "历年回顾"),
+                                (ReportPeriod::FullPrivateHistory, "全量私聊"),
                             ],
                         );
                         if *period == ReportPeriod::CustomYear {
@@ -232,6 +244,81 @@ pub fn render_annual_view(
                             }
                         });
 
+                    if *period == ReportPeriod::FullPrivateHistory {
+                        ui.add_space(10.0);
+                        ui.label(
+                            RichText::new("仅扫描全部好友私聊（自动过滤群聊与系统号）· 本地去噪连发合并 · 按月精读并永久缓存，支持随时暂停与断点续跑")
+                                .size(12.0)
+                                .color(pal.text_secondary),
+                        );
+                        ui.add_space(8.0);
+                        ui.columns(3, |c| {
+                            mini_kpi(&mut c[0], pal, "已缓存月度批次", &format!("{} 批", full_vault.digests.len()));
+                            mini_kpi(&mut c[1], pal, "已精读合并私聊", &format!("{} 条", full_vault.total_cached_msgs()));
+                            mini_kpi(&mut c[2], pal, "覆盖私聊会话", &format!("{} 个", full_vault.last_scanned_sessions));
+                        });
+                        ui.add_space(10.0);
+                        ui.horizontal_wrapped(|ui| {
+                            if full_indexing {
+                                if subtle_btn(ui, pal, "暂停建库（已跑进度自动保留）").clicked() {
+                                    act = AnnualAction::FullPmPauseIndex;
+                                }
+                            } else if primary_btn(
+                                ui,
+                                pal,
+                                if full_vault.digests.is_empty() {
+                                    "开始全量私聊建库"
+                                } else {
+                                    "继续 / 增量同步建库"
+                                },
+                            )
+                            .clicked()
+                            {
+                                act = AnnualAction::FullPmStartIndex;
+                            }
+
+                            if !full_vault.digests.is_empty() {
+                                ui.add_enabled_ui(!full_synthesizing && !full_indexing, |ui| {
+                                    if primary_btn(
+                                        ui,
+                                        pal,
+                                        if full_synthesizing { "汇总中..." } else { "生成全量人生总评" },
+                                    )
+                                    .clicked()
+                                    {
+                                        act = AnnualAction::FullPmSynthLife;
+                                    }
+                                    let self_btn = egui::Button::new(
+                                        RichText::new(if full_synthesizing { "剖析中..." } else { "100% 全量自我剖析" })
+                                            .size(13.0)
+                                            .color(Color32::WHITE)
+                                            .strong(),
+                                    )
+                                    .fill(pal.ai_indigo)
+                                    .stroke(Stroke::NONE)
+                                    .corner_radius(CornerRadius::same(99))
+                                    .min_size(Vec2::new(0.0, 34.0));
+                                    if ui.add(self_btn).clicked() {
+                                        act = AnnualAction::FullPmSynthSelf;
+                                    }
+                                });
+                                if subtle_btn(ui, pal, "导出全量 HTML").clicked() {
+                                    act = AnnualAction::FullPmExportHtml;
+                                }
+                                if !full_indexing && subtle_btn(ui, pal, "清空缓存").clicked() {
+                                    act = AnnualAction::FullPmClearCache;
+                                }
+                            }
+                        });
+                        if !full_progress.is_empty() {
+                            ui.add_space(8.0);
+                            ui.label(RichText::new(full_progress).size(12.0).color(pal.accent));
+                        }
+                        if let Some(hint) = saved_hint {
+                            ui.add_space(6.0);
+                            pill_tag(ui, &format!("已保存：{hint}"), pal.accent_soft, pal.accent);
+                        }
+                    } else {
                     ui.add_space(10.0);
                     let mode_changed = segmented_bar(
                         ui,
@@ -377,9 +464,43 @@ pub fn render_annual_view(
                         ui.add_space(6.0);
                         pill_tag(ui, &format!("已保存：{hint}"), pal.accent_soft, pal.accent);
                     }
+                    }
                 });
 
-                if let Some(r) = report {
+                if *period == ReportPeriod::FullPrivateHistory {
+                    if !full_vault.final_self_portrait.trim().is_empty() {
+                        ui.add_space(12.0);
+                        card_frame(pal).show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                draw_icon(ui, Icon::Sparkle, 16.0, pal.ai_indigo);
+                                ui.label(RichText::new("100% 全量深度自我剖析 · 照见自己").size(15.0).color(pal.text_primary).strong());
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    if subtle_btn(ui, pal, "复制全文").clicked() {
+                                        ui.ctx().copy_text(full_vault.final_self_portrait.clone());
+                                    }
+                                });
+                            });
+                            ui.add_space(8.0);
+                            ui.label(RichText::new(&full_vault.final_self_portrait).size(13.0).color(pal.text_primary));
+                        });
+                    }
+                    if !full_vault.final_life_report.trim().is_empty() {
+                        ui.add_space(12.0);
+                        card_frame(pal).show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                draw_icon(ui, Icon::Sparkle, 16.0, pal.accent);
+                                ui.label(RichText::new("全量私聊人生编年史总评").size(15.0).color(pal.text_primary).strong());
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    if subtle_btn(ui, pal, "复制全文").clicked() {
+                                        ui.ctx().copy_text(full_vault.final_life_report.clone());
+                                    }
+                                });
+                            });
+                            ui.add_space(8.0);
+                            ui.label(RichText::new(&full_vault.final_life_report).size(13.0).color(pal.text_primary));
+                        });
+                    }
+                } else if let Some(r) = report {
                     ui.add_space(12.0);
                     // 核心数据 4 宫格
                     ui.columns(4, |c| {
@@ -609,11 +730,56 @@ pub fn render_annual_view(
                 }
             });
 
-        // 右栏：长图海报实时预览
+        // 右栏：长图海报实时预览 或 全量私聊月度记忆卡片
         ScrollArea::vertical()
             .id_salt("annual_right_scroll")
             .auto_shrink([false, false])
             .show(&mut cols[1], |ui| {
+                if *period == ReportPeriod::FullPrivateHistory {
+                    card_frame(pal).show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new("已沉淀月度私聊记忆档案").size(15.0).color(pal.text_primary).strong());
+                            pill_tag(ui, &format!("共 {} 批", full_vault.digests.len()), pal.accent_soft, pal.accent);
+                        });
+                        ui.add_space(8.0);
+                        if full_vault.digests.is_empty() {
+                            Frame::NONE
+                                .fill(pal.bg_subtle)
+                                .stroke(Stroke::new(1.0_f32, pal.hairline))
+                                .corner_radius(CornerRadius::same(12))
+                                .inner_margin(Margin::same(24))
+                                .show(ui, |ui| {
+                                    ui.label(
+                                        RichText::new("点击左侧「开始全量私聊建库」\n程序会扫描你全部历史好友私聊，先本地去噪合并，再按月逐批精读并永久缓存在本机。\n随时可暂停，下次点继续自动跳过已完成月份。")
+                                            .size(13.0)
+                                            .color(pal.text_muted),
+                                    );
+                                });
+                        } else {
+                            for d in full_vault.digests.values().rev() {
+                                Frame::NONE
+                                    .fill(pal.bg_subtle)
+                                    .stroke(Stroke::new(1.0_f32, pal.hairline))
+                                    .corner_radius(CornerRadius::same(12))
+                                    .inner_margin(Margin::same(12))
+                                    .show(ui, |ui| {
+                                        ui.horizontal(|ui| {
+                                            ui.label(RichText::new(&d.month_label).size(13.5).color(pal.text_primary).strong());
+                                            pill_tag(
+                                                ui,
+                                                &format!("{} 条（我发 {}）", d.msg_count, d.self_count),
+                                                pal.ai_soft,
+                                                pal.ai_indigo,
+                                            );
+                                        });
+                                        ui.add_space(4.0);
+                                        ui.label(RichText::new(&d.digest).size(12.2).color(pal.text_secondary));
+                                    });
+                                ui.add_space(8.0);
+                            }
+                        }
+                    });
+                } else {
                 card_frame(pal).show(ui, |ui| {
                     ui.label(RichText::new("年度总结长图预览").size(15.0).color(pal.text_primary).strong());
                     ui.add_space(8.0);
@@ -641,6 +807,7 @@ pub fn render_annual_view(
                             });
                     }
                 });
+                }
             });
     });
 

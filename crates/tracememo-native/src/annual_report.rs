@@ -149,6 +149,7 @@ pub enum ReportPeriod {
     ThisMonth,
     ThisYear,
     CustomYear,
+    FullPrivateHistory,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -582,6 +583,7 @@ pub fn build_annual_report(
             let end = Local.with_ymd_and_hms(year + 1, 1, 1, 0, 0, 0).single().map(|d| d.timestamp()).unwrap_or(i64::MAX);
             (start, end, format!("{year} 全年"), year)
         }
+        ReportPeriod::FullPrivateHistory => (1, i64::MAX, "全量私聊历史".into(), now.year()),
     };
 
     let is_system_session = |s: &SessionSummary| -> bool {
@@ -642,7 +644,7 @@ pub fn build_annual_report(
     // 自适应高密度采样上限：本周/本月单月最多采 5000 条，全年每月最多采 420 条（总计最高 ~5000 条，供分批精读）
     let bucket_cap: usize = match period {
         ReportPeriod::ThisWeek | ReportPeriod::ThisMonth => 5000,
-        ReportPeriod::ThisYear | ReportPeriod::CustomYear => 420,
+        ReportPeriod::ThisYear | ReportPeriod::CustomYear | ReportPeriod::FullPrivateHistory => 420,
     };
     let mut monthly_samples: [Vec<(usize, String)>; 12] = Default::default();
     // 纯「我本人」发言采样器（用于深度自我剖析，严格排除他人发言）

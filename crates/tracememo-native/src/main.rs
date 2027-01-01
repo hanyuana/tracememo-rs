@@ -2,6 +2,7 @@
 
 mod annual_report;
 mod backend;
+mod full_history;
 mod group_intel;
 mod icons;
 mod onboarding;
@@ -131,6 +132,12 @@ struct TraceMemoNativeApp {
     annual_poster_png: Vec<u8>,
     annual_saved_hint: Option<String>,
 
+    full_pm_vault: full_history::FullPmVault,
+    full_pm_indexing: bool,
+    full_pm_synthesizing: bool,
+    full_pm_progress: String,
+    full_pm_cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
+
     history_progress: String,
     importing_history: bool,
 
@@ -157,6 +164,7 @@ impl TraceMemoNativeApp {
         let monitor_cfg = MonitorConfig::load(&bridge.core.app_data_dir);
         let poster_cfg = PosterSummaryConfig::load(&bridge.core.app_data_dir);
         let ai_provider_cfg = AiProviderConfig::load(&bridge.core.app_data_dir);
+        let full_pm_vault = full_history::FullPmVault::load(&bridge.core.app_data_dir);
         let warehouse_stats = bridge.core.warehouse.stats();
         let member_events = bridge.core.warehouse.list_member_events(60);
         let now = chrono::Local::now();
@@ -230,6 +238,11 @@ impl TraceMemoNativeApp {
             annual_poster_tex: None,
             annual_poster_png: Vec::new(),
             annual_saved_hint: None,
+            full_pm_vault,
+            full_pm_indexing: false,
+            full_pm_synthesizing: false,
+            full_pm_progress: String::new(),
+            full_pm_cancel: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
             history_progress: String::new(),
             importing_history: false,
             media_cache: HashMap::new(),
@@ -418,6 +431,35 @@ impl TraceMemoNativeApp {
                             self.annual_progress = "深度自我剖析已生成（仅基于我本人发言记录）".into();
                         }
                         Err(e) => self.toast = format!("自我剖析生成失败: {e}"),
+                    }
+                }
+                BgEvent::FullHistoryProgress(p) => {
+                    self.full_pm_progress = p;
+                }
+                BgEvent::FullHistoryVaultUpdated(v) => {
+                    self.full_pm_vault = v;
+                }
+                BgEvent::FullHistoryIndexDone(res) => {
+                    self.full_pm_indexing = false;
+                    match res {
+                        Ok(msg) => self.full_pm_progress = msg,
+                        Err(e) => {
+                            self.full_pm_progress = format!("建库中断：{e}");
+                            self.toast = format!("全量私聊建库中断: {e}");
+                        }
+                    }
+                }
+                BgEvent::FullHistorySynthDone { self_only, result } => {
+                    self.full_pm_synthesizing = false;
+                    match result {
+                        Ok(_) => {
+                            self.full_pm_progress = if self_only {
+                                "100% 全量深度自我剖析已生成并本地保存".into()
+                            } else {
+                                "全量私聊人生编年史总评已生成并本地保存".into()
+                            };
+                        }
+                        Err(e) => self.toast = format!("全量汇总失败: {e}"),
                     }
                 }
                 BgEvent::HistoryProgress(progress) => self.history_progress = progress,
@@ -877,6 +919,10 @@ impl eframe::App for TraceMemoNativeApp {
                             self.annual_report.as_ref(),
                             self.annual_poster_tex.as_ref(),
                             self.annual_saved_hint.as_deref(),
+                            &self.full_pm_vault,
+                            self.full_pm_indexing,
+                            self.full_pm_synthesizing,
+                            &self.full_pm_progress,
                         );
                         self.handle_annual_action(a_act, ctx);
                     });
@@ -1162,6 +1208,59 @@ impl TraceMemoNativeApp {
                         m,
                         ctx.clone(),
                     );
+                }
+            }
+            AnnualAction::FullPmStartIndex => {
+                if self.full_pm_indexing {
+                    return;
+                }
+                self.ai_provider_cfg.save(&self.bridge.core.app_data_dir);
+                self.full_pm_cancel.store(false, std::sync::atomic::Ordering::Relaxed);
+                self.full_pm_indexing = true;
+                self.annual_saved_hint = None;
+                self.full_pm_progress = "正在全量扫描所有好友私聊历史…".into();
+                let m = (!self.selected_model.is_empty()).then(|| self.selected_model.clone());
+                self.bridge.spawn_full_pm_index(
+                    self.sessions.clone(),
+                    self.ai_provider_cfg.clone(),
+                    m,
+                    std::sync::Arc::clone(&self.full_pm_cancel),
+                    ctx.clone(),
+                );
+            }
+            AnnualAction::FullPmPauseIndex => {
+                self.full_pm_cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+                self.full_pm_progress = "正在当前批次完成后安全暂停…".into();
+            }
+            AnnualAction::FullPmSynthLife | AnnualAction::FullPmSynthSelf => {
+                if self.full_pm_synthesizing || self.full_pm_indexing {
+                    return;
+                }
+                self.ai_provider_cfg.save(&self.bridge.core.app_data_dir);
+                self.full_pm_synthesizing = true;
+                let self_only = matches!(act, AnnualAction::FullPmSynthSelf);
+                let m = (!self.selected_model.is_empty()).then(|| self.selected_model.clone());
+                self.bridge.spawn_full_pm_synthesize(
+                    self.ai_provider_cfg.clone(),
+                    m,
+                    self_only,
+                    ctx.clone(),
+                );
+            }
+            AnnualAction::FullPmExportHtml => {
+                let out_dir = dirs::desktop_dir().unwrap_or_else(|| self.bridge.core.app_data_dir.clone());
+                let file = out_dir.join(format!(
+                    "TraceMemo_全量私聊历史档案_{}.html",
+                    chrono::Local::now().format("%Y%m%d_%H%M%S")
+                ));
+                if full_history::export_full_history_html(&self.full_pm_vault, &file).is_ok() {
+                    self.annual_saved_hint = Some(file.to_string_lossy().to_string());
+                }
+            }
+            AnnualAction::FullPmClearCache => {
+                if !self.full_pm_indexing && !self.full_pm_synthesizing {
+                    self.full_pm_vault.clear_cache(&self.bridge.core.app_data_dir);
+                    self.full_pm_progress = "已清空全量私聊月度缓存".into();
                 }
             }
         }

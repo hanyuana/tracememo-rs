@@ -61,6 +61,13 @@ pub enum BgEvent {
     AnnualReportReady(Result<crate::annual_report::AnnualReport, String>),
     AnnualAiReady(Result<String, String>),
     SelfAnalysisReady(Result<String, String>),
+    FullHistoryProgress(String),
+    FullHistoryVaultUpdated(crate::full_history::FullPmVault),
+    FullHistoryIndexDone(Result<String, String>),
+    FullHistorySynthDone {
+        self_only: bool,
+        result: Result<String, String>,
+    },
     HistoryProgress(String),
     HistoryFinished(Result<String, String>),
     WarehouseSynced(Result<ArchiveWarehouseStats, String>),
@@ -406,6 +413,246 @@ impl BackendBridge {
             )
             .await;
             let _ = tx.send(BgEvent::SelfAnalysisReady(res));
+            ctx.request_repaint();
+        });
+    }
+
+    pub fn spawn_full_pm_index(
+        &self,
+        sessions: Vec<SessionSummary>,
+        ai_cfg: crate::annual_report::AiProviderConfig,
+        magpie_model: Option<String>,
+        cancel: Arc<std::sync::atomic::AtomicBool>,
+        ctx: eframe::egui::Context,
+    ) {
+        let core = Arc::clone(&self.core);
+        let tx = self.tx.clone();
+        self.rt.spawn(async move {
+            let tx_p = tx.clone();
+            let ctx_p = ctx.clone();
+            let core_scan = Arc::clone(&core);
+            let scan_res = tokio::task::spawn_blocking(move || {
+                let conn = match &*core_scan.mode.read() {
+                    SourceMode::Live(c) => Arc::clone(c),
+                    SourceMode::Disconnected => anyhow::bail!("数据库尚未连接"),
+                };
+                crate::full_history::collect_all_private_batches(&conn, &sessions, |msg| {
+                    let _ = tx_p.send(BgEvent::FullHistoryProgress(msg));
+                    ctx_p.request_repaint();
+                })
+            })
+            .await
+            .map_err(|e| format!("后台扫描异常: {e}"))
+            .and_then(|r| r.map_err(|e| e.to_string()));
+
+            let (sess_cnt, merged_cnt, batches) = match scan_res {
+                Ok(v) => v,
+                Err(e) => {
+                    let _ = tx.send(BgEvent::FullHistoryIndexDone(Err(e)));
+                    ctx.request_repaint();
+                    return;
+                }
+            };
+
+            let mut vault = crate::full_history::FullPmVault::load(&core.app_data_dir);
+            vault.last_scanned_sessions = sess_cnt;
+            vault.last_scanned_merged_msgs = merged_cnt;
+            vault.save(&core.app_data_dir);
+            let _ = tx.send(BgEvent::FullHistoryVaultUpdated(vault.clone()));
+
+            let total_b = batches.len();
+            if total_b == 0 {
+                let _ = tx.send(BgEvent::FullHistoryIndexDone(Ok(
+                    "未扫描到有效私聊文字记录".into(),
+                )));
+                ctx.request_repaint();
+                return;
+            }
+
+            let map_sys = "你是顶级传记研究员与心理行为分析师。你正在逐月精读用户的【纯私聊】历史记录（不含群聊）。\n\
+                           请提炼出 550~750 字的高密度月度记忆档案：\n\
+                           1. 【本月主线与关键转折】用户在忙什么、经历哪些大事或情绪转折；\n\
+                           2. 【核心私聊关系】提到或高频互动的关键人物与关系状态；\n\
+                           3. 【自我状态与性格侧写】从「我→对象」的发言中，提炼用户本人的心态、焦虑、执着、口头禅或盲区；\n\
+                           4. 【原话铁证】原样摘录 5~7 句最具代表性的真实原话（保留日期和对象）。\n\
+                           严禁编造，拒绝空话套话。";
+
+            let mut newly_done = 0usize;
+            let mut skipped = 0usize;
+            for (idx, b) in batches.iter().enumerate() {
+                if cancel.load(std::sync::atomic::Ordering::Relaxed) {
+                    let _ = tx.send(BgEvent::FullHistoryIndexDone(Ok(format!(
+                        "已安全暂停：本轮新精读 {newly_done} 批，累计已缓存 {} / {total_b} 批（下次点击自动续跑）",
+                        vault.digests.len()
+                    ))));
+                    ctx.request_repaint();
+                    return;
+                }
+                if let Some(old) = vault.digests.get(&b.key) {
+                    if old.msg_count == b.msg_count && !old.digest.trim().is_empty() {
+                        skipped += 1;
+                        continue;
+                    }
+                }
+                let _ = tx.send(BgEvent::FullHistoryProgress(format!(
+                    "全量私聊建库：正在精读 {}（第 {}/{total_b} 批 · {} 条合并私聊 · 已缓存 {} 批）…",
+                    b.month_label,
+                    idx + 1,
+                    b.msg_count,
+                    vault.digests.len()
+                )));
+                ctx.request_repaint();
+
+                let usr = format!(
+                    "时间切片：{}（共 {} 条高信号合并私聊，其中我发出 {} 条）\n\n{}",
+                    b.month_label, b.msg_count, b.self_count, b.body
+                );
+                match call_llm_once(&core, &ai_cfg, magpie_model.as_deref(), map_sys, &usr, 0.35).await {
+                    Ok(digest) => {
+                        vault.digests.insert(
+                            b.key.clone(),
+                            crate::full_history::MonthBatchDigest {
+                                key: b.key.clone(),
+                                month_label: b.month_label.clone(),
+                                msg_count: b.msg_count,
+                                self_count: b.self_count,
+                                digest,
+                                updated_at: chrono::Local::now().timestamp(),
+                            },
+                        );
+                        vault.save(&core.app_data_dir);
+                        newly_done += 1;
+                        let _ = tx.send(BgEvent::FullHistoryVaultUpdated(vault.clone()));
+                        ctx.request_repaint();
+                    }
+                    Err(e) => {
+                        let _ = tx.send(BgEvent::FullHistoryIndexDone(Err(format!(
+                            "在 {} 中断（已保存前面 {} 批，可直接点续跑）：{e}",
+                            b.month_label,
+                            vault.digests.len()
+                        ))));
+                        ctx.request_repaint();
+                        return;
+                    }
+                }
+            }
+
+            let _ = tx.send(BgEvent::FullHistoryIndexDone(Ok(format!(
+                "全量私聊建库完成！本轮新精读 {newly_done} 批、命中缓存 {skipped} 批，共沉淀 {} 个月度档案（覆盖 {} 条合并私聊）",
+                vault.digests.len(),
+                vault.total_cached_msgs()
+            ))));
+            ctx.request_repaint();
+        });
+    }
+
+    pub fn spawn_full_pm_synthesize(
+        &self,
+        ai_cfg: crate::annual_report::AiProviderConfig,
+        magpie_model: Option<String>,
+        self_only: bool,
+        ctx: eframe::egui::Context,
+    ) {
+        let core = Arc::clone(&self.core);
+        let tx = self.tx.clone();
+        self.rt.spawn(async move {
+            let mut vault = crate::full_history::FullPmVault::load(&core.app_data_dir);
+            if vault.digests.is_empty() {
+                let _ = tx.send(BgEvent::FullHistorySynthDone {
+                    self_only,
+                    result: Err("请先点击「开始/继续全量建库」，至少完成 1 个月度切片精读".into()),
+                });
+                ctx.request_repaint();
+                return;
+            }
+
+            // 按时间顺序拼接全部月度记忆档案；若总字数 > 58,000 字，自动按年份做二级浓缩，绝不爆上下文
+            let mut raw_blocks: Vec<String> = Vec::new();
+            let mut total_chars = 0usize;
+            for d in vault.digests.values() {
+                let blk = format!(
+                    "=== {}（{}条有效私聊，我发{}条）===\n{}\n",
+                    d.month_label, d.msg_count, d.self_count, d.digest
+                );
+                total_chars += blk.chars().count();
+                raw_blocks.push(blk);
+            }
+
+            let corpus = if total_chars <= 58_000 {
+                raw_blocks.join("\n")
+            } else {
+                let mut by_year: std::collections::BTreeMap<String, String> = std::collections::BTreeMap::new();
+                for (k, d) in &vault.digests {
+                    let y = k.chars().take(4).collect::<String>();
+                    by_year.entry(y).or_default().push_str(&format!(
+                        "[{}] {}\n",
+                        d.month_label, d.digest
+                    ));
+                }
+                let mut year_digests = Vec::new();
+                let yn = by_year.len();
+                for (i, (y, text)) in by_year.into_iter().enumerate() {
+                    let _ = tx.send(BgEvent::FullHistoryProgress(format!(
+                        "历史跨度较大，正在做二级年度浓缩：{y} 年 ({}/{yn})…",
+                        i + 1
+                    )));
+                    ctx.request_repaint();
+                    let y_sys = "请将这一整年的月度私聊精读档案无损浓缩为 1,000 字年度核心纪要，保留所有关键转折、重要人物、自我性格演化与 5 句最经典原话。";
+                    match call_llm_once(&core, &ai_cfg, magpie_model.as_deref(), y_sys, &text, 0.35).await {
+                        Ok(ynote) => year_digests.push(format!("=== {y} 年度核心纪要 ===\n{ynote}")),
+                        Err(e) => {
+                            let _ = tx.send(BgEvent::FullHistorySynthDone {
+                                self_only,
+                                result: Err(e),
+                            });
+                            ctx.request_repaint();
+                            return;
+                        }
+                    }
+                }
+                year_digests.join("\n\n")
+            };
+
+            let _ = tx.send(BgEvent::FullHistoryProgress(if self_only {
+                "正在基于 100% 全量私聊档案撰写终极自我剖析（约 30~60 秒）…".into()
+            } else {
+                "正在基于 100% 全量私聊档案撰写全量人生编年史总评（约 30~60 秒）…".into()
+            }));
+            ctx.request_repaint();
+
+            let sys = if self_only {
+                "你是顶级荣格心理分析师与人物传记作者。你面前是用户【100% 全量微信私聊历史】沉淀出的完整月度/年度记忆档案。\n\
+                 请撰写一份 2500~3500 字、令人震撼且彻底看透自己的《全量历史终极自我剖析》：\n\
+                 【一、贯穿全周期的核心人格底色 & MBTI/能量结构】\n\
+                 【二、跨时间线的自我演化轨迹】从最早记录到最近，你的心态、关注点与成熟度发生了哪些真实变化\n\
+                 【三、你在亲密关系与社交中的真实模式】爱与被爱的方式、边界感、主动与克制\n\
+                 【四、反复出现的 3 个深层情绪触发点与执念】\n\
+                 【五、最难自察的 3 个长期思维盲区与防御机制】（必须附跨月份原话铁证）\n\
+                 【六、写给未来自己的终极进化指南】3 条一针见血的长期建议\n\
+                 严禁星座式空话与鸡汤，所有论断必须有具体时间与真实原话支撑。"
+            } else {
+                "你是顶级非虚构人物传记作家。你面前是用户【100% 全量微信私聊历史】沉淀出的完整月度/年度记忆档案。\n\
+                 请撰写一份 2500~3500 字的《微信私聊全量历史编年史总评》：\n\
+                 【一、人生总判词与灵魂主线】\n\
+                 【二、完整时间线编年史】按阶段还原这段历史里的起承转合与关键人生节点\n\
+                 【三、事业、搞钱与个人成长脉络】\n\
+                 【四、生命中留下的核心人物图谱】点名分析最重要的私聊对象与关系演变\n\
+                 【五、全量高光原话博物馆】精选 6~8 句跨越不同时期的真实原话并点评\n\
+                 【六、给下一阶段人生的 3 条肺腑之言】\n\
+                 所有事实、人名、日期与原话必须严格来自输入档案，绝不编造。"
+            };
+
+            let res = call_llm_once(&core, &ai_cfg, magpie_model.as_deref(), sys, &corpus, 0.55).await;
+            if let Ok(ref txt) = res {
+                if self_only {
+                    vault.final_self_portrait = txt.clone();
+                } else {
+                    vault.final_life_report = txt.clone();
+                }
+                vault.save(&core.app_data_dir);
+                let _ = tx.send(BgEvent::FullHistoryVaultUpdated(vault));
+            }
+            let _ = tx.send(BgEvent::FullHistorySynthDone { self_only, result: res });
             ctx.request_repaint();
         });
     }
