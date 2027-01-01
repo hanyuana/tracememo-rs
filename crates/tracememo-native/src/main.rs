@@ -894,7 +894,13 @@ impl TraceMemoNativeApp {
                 if !self.question.trim().is_empty() && !self.asking {
                     self.asking = true;
                     let m = (!self.selected_model.is_empty()).then(|| self.selected_model.clone());
-                    self.bridge.spawn_ask(self.question.trim().to_string(), m, self.auto_extract, ctx.clone());
+                    self.bridge.spawn_ask(
+                        self.question.trim().to_string(),
+                        self.ai_provider_cfg.clone(),
+                        m,
+                        self.auto_extract,
+                        ctx.clone(),
+                    );
                 }
             }
             StudioAction::JumpToSession(sid) => {
@@ -914,7 +920,13 @@ impl TraceMemoNativeApp {
                 if let Some(sess) = self.sessions.get(self.poster_session_idx).cloned() {
                     self.generating_poster_ai = true;
                     let m = (!self.selected_model.is_empty()).then(|| self.selected_model.clone());
-                    self.bridge.spawn_ai_poster_summary(sess, self.poster_cfg.clone(), m, ctx.clone());
+                    self.bridge.spawn_ai_poster_summary(
+                        sess,
+                        self.poster_cfg.clone(),
+                        self.ai_provider_cfg.clone(),
+                        m,
+                        ctx.clone(),
+                    );
                 }
             }
             StudioAction::JumpToAnnualReport => {

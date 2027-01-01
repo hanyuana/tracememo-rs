@@ -181,6 +181,24 @@ impl AnnualTheme {
     }
 }
 
+/// 双人关系专属深度统计（仅「单个好友」模式自动激活）
+#[derive(Debug, Clone, Default)]
+pub struct DuoRelationStats {
+    pub peer_name: String,
+    /// 综合默契度评分（0~100）
+    pub affinity_score: u32,
+    /// 沉默超过 6 小时后的主动破冰次数：(我主动, 对方主动)
+    pub my_initiations: usize,
+    pub peer_initiations: usize,
+    /// 平均回复时长（秒，只统计 120 分钟内的有效接话）
+    pub my_avg_reply_secs: f32,
+    pub peer_avg_reply_secs: f32,
+    pub my_stickers: usize,
+    pub peer_stickers: usize,
+    pub good_morning_cnt: usize,
+    pub good_night_cnt: usize,
+}
+
 #[derive(Debug, Clone)]
 pub struct AnnualReport {
     pub period: ReportPeriod,
@@ -214,6 +232,8 @@ pub struct AnnualReport {
     pub top_keywords: Vec<(String, usize)>,
     pub persona_title: String,
     pub persona_desc: String,
+    /// 单个好友模式下的双人关系专属统计
+    pub duo: Option<DuoRelationStats>,
     /// 按时间轴打分采样的代表性真实原话，供 AI 深度分析使用
     pub ai_samples: Vec<String>,
     pub ai_commentary: String,
@@ -248,6 +268,7 @@ impl Default for AnnualReport {
             top_keywords: Vec::new(),
             persona_title: String::new(),
             persona_desc: String::new(),
+            duo: None,
             ai_samples: Vec::new(),
             ai_commentary: String::new(),
         }
@@ -325,6 +346,21 @@ impl AnnualReport {
         }
         if let Some((t, who, msg)) = &self.latest_night_msg {
             text.push_str(&format!("\n最晚深夜记忆：[{t}] {who}: {msg}"));
+        }
+        if let Some(d) = &self.duo {
+            text.push_str(&format!(
+                "\n【双人关系档案（与 {}）】默契度 {} 分 | 主动破冰：我 {} 次 vs 对方 {} 次 | 平均回复：我 {} vs 对方 {} | 表情包 PK：我 {} 张 vs 对方 {} 张 | 早安 {} 次 / 晚安 {} 次",
+                d.peer_name,
+                d.affinity_score,
+                d.my_initiations,
+                d.peer_initiations,
+                fmt_reply_secs(d.my_avg_reply_secs),
+                fmt_reply_secs(d.peer_avg_reply_secs),
+                d.my_stickers,
+                d.peer_stickers,
+                d.good_morning_cnt,
+                d.good_night_cnt
+            ));
         }
         if !self.ai_samples.is_empty() {
             text.push_str("\n\n【全年代表性聊天切片（按时间/会话均匀采样，用于提炼真实年度主线）】：\n");
@@ -459,6 +495,13 @@ pub fn build_annual_report(
     let mut monthly_samples: [Vec<(usize, String)>; 12] = Default::default();
     let mut first_ts = i64::MAX;
     let mut latest_night_score: i32 = -1;
+    // 双人关系追踪器（仅 SingleFriend 启用）
+    let mut duo_acc = (scope == AnnualScope::SingleFriend).then(|| DuoRelationStats {
+        peer_name: target_session.map(|s| s.display_name.clone()).unwrap_or_default(),
+        ..Default::default()
+    });
+    let (mut prev_ts, mut prev_is_self): (Option<i64>, Option<bool>) = (None, None);
+    let (mut my_reply_sum, mut my_reply_n, mut peer_reply_sum, mut peer_reply_n) = (0.0f64, 0usize, 0.0f64, 0usize);
 
     let total_targets = targets.len().max(1);
 
@@ -597,12 +640,50 @@ pub fn build_annual_report(
             }
 
             match m.parsed {
-                ParsedMessageBody::Text { .. } => report.type_counts[0] += 1,
+                ParsedMessageBody::Text { ref text } => {
+                    report.type_counts[0] += 1;
+                    if let Some(ref mut d) = duo_acc {
+                        if text.contains("早安") || text.contains("早上好") {
+                            d.good_morning_cnt += 1;
+                        }
+                        if text.contains("晚安") || text.contains("好梦") {
+                            d.good_night_cnt += 1;
+                        }
+                    }
+                }
                 ParsedMessageBody::Image { .. } => report.type_counts[1] += 1,
-                ParsedMessageBody::Sticker { .. } => report.type_counts[2] += 1,
+                ParsedMessageBody::Sticker { .. } => {
+                    report.type_counts[2] += 1;
+                    if let Some(ref mut d) = duo_acc {
+                        if m.is_self { d.my_stickers += 1; } else { d.peer_stickers += 1; }
+                    }
+                }
                 ParsedMessageBody::Voice { .. } => report.type_counts[3] += 1,
                 ParsedMessageBody::Video { .. } => report.type_counts[4] += 1,
                 _ => report.type_counts[5] += 1,
+            }
+            if let Some(ref mut d) = duo_acc {
+                match prev_ts {
+                    None => {
+                        if m.is_self { d.my_initiations += 1; } else { d.peer_initiations += 1; }
+                    }
+                    Some(pts) => {
+                        let gap = (m.create_time - pts).max(0);
+                        if gap >= 6 * 3600 {
+                            if m.is_self { d.my_initiations += 1; } else { d.peer_initiations += 1; }
+                        } else if prev_is_self != Some(m.is_self) && gap <= 7200 {
+                            if m.is_self {
+                                my_reply_sum += gap as f64;
+                                my_reply_n += 1;
+                            } else {
+                                peer_reply_sum += gap as f64;
+                                peer_reply_n += 1;
+                            }
+                        }
+                    }
+                }
+                prev_ts = Some(m.create_time);
+                prev_is_self = Some(m.is_self);
             }
         }
     }
@@ -636,6 +717,24 @@ pub fn build_annual_report(
     } else {
         "温暖倾听者 · 备受信任".into()
     };
+
+    if let Some(mut d) = duo_acc {
+        if my_reply_n > 0 {
+            d.my_avg_reply_secs = (my_reply_sum / my_reply_n as f64) as f32;
+        }
+        if peer_reply_n > 0 {
+            d.peer_avg_reply_secs = (peer_reply_sum / peer_reply_n as f64) as f32;
+        }
+        let balance = 1.0 - (sent_ratio - 0.5).abs() * 2.0; // 0..1
+        let avg_reply = ((d.my_avg_reply_secs + d.peer_avg_reply_secs) * 0.5).max(1.0);
+        let speed_score = (1.0 - (avg_reply / 1800.0).min(1.0)) * 28.0;
+        let streak_score = (report.max_streak_days.min(30) as f32 / 30.0) * 28.0;
+        let vol_score = ((report.total_messages as f32).ln_1p() / 10.0).min(1.0) * 24.0;
+        d.affinity_score = (balance * 20.0 + speed_score + streak_score + vol_score)
+            .round()
+            .clamp(40.0, 99.0) as u32;
+        report.duo = Some(d);
+    }
 
     report.busiest_day = day_counts
         .into_iter()
@@ -805,6 +904,39 @@ pub fn render_annual_poster(report: &AnnualReport, theme: AnnualTheme) -> Result
         report.night_owl_count
     ));
     y += 188;
+
+    // 2.5) 双人关系档案卡片（单好友模式专属）
+    if let Some(d) = &report.duo {
+        let total_init = (d.my_initiations + d.peer_initiations).max(1) as f32;
+        let my_w = ((d.my_initiations as f32 / total_init) * 440.0).round().max(12.0) as u32;
+        let peer_w = 440u32.saturating_sub(my_w).max(12);
+        blocks.push_str(&format!(
+            r##"<rect x="28" y="{y}" width="704" height="168" rx="18" fill="{card_bg}" stroke="{card_stroke}"/>
+            <text x="54" y="{}" font-size="17" fill="{title_c}" font-weight="bold">双人关系档案 · 默契度 {} 分</text>
+            <text x="54" y="{}" font-size="13" fill="{muted_c}">主动破冰：我 {} 次  vs  对方 {} 次</text>
+            <rect x="54" y="{}" width="{my_w}" height="12" rx="6" fill="{accent_c}"/>
+            <rect x="{}" y="{}" width="{peer_w}" height="12" rx="6" fill="#818CF8"/>
+            <text x="54" y="{}" font-size="13.5" fill="{text_c}">平均回复速度：我 {}  ·  对方 {}</text>
+            <text x="54" y="{}" font-size="13.5" fill="{text_c}">表情包 PK：我 {} 张 vs 对方 {} 张  ·  早安 {} / 晚安 {}</text>"##,
+            y + 34,
+            d.affinity_score,
+            y + 64,
+            d.my_initiations,
+            d.peer_initiations,
+            y + 74,
+            54 + my_w,
+            y + 74,
+            y + 114,
+            fmt_reply_secs(d.my_avg_reply_secs),
+            fmt_reply_secs(d.peer_avg_reply_secs),
+            y + 144,
+            d.my_stickers,
+            d.peer_stickers,
+            d.good_morning_cnt,
+            d.good_night_cnt
+        ));
+        y += 184;
+    }
 
     // 3) 年度 Top 5 排行榜
     if !report.top_rank.is_empty() {
@@ -996,6 +1128,23 @@ pub fn export_annual_html(report: &AnnualReport, out_path: &Path) -> Result<()> 
         .map(|(w, c)| format!("<span class='tag'>{} <em>{c}</em></span>", esc_xml(w)))
         .collect();
 
+    let duo_block = if let Some(d) = &report.duo {
+        format!(
+            "<section class='card'><h2>双人关系档案 · 默契度 {} 分</h2><p>主动破冰：我 <b>{}</b> 次 vs 对方 <b>{}</b> 次<br/>平均回复速度：我 <b>{}</b> · 对方 <b>{}</b><br/>表情包 PK：我 <b>{}</b> 张 vs 对方 <b>{}</b> 张 · 早安 <b>{}</b> 次 / 晚安 <b>{}</b> 次</p></section>",
+            d.affinity_score,
+            d.my_initiations,
+            d.peer_initiations,
+            fmt_reply_secs(d.my_avg_reply_secs),
+            fmt_reply_secs(d.peer_avg_reply_secs),
+            d.my_stickers,
+            d.peer_stickers,
+            d.good_morning_cnt,
+            d.good_night_cnt
+        )
+    } else {
+        String::new()
+    };
+
     let ai_block = if report.ai_commentary.trim().is_empty() {
         String::new()
     } else {
@@ -1035,6 +1184,7 @@ table{{width:100%;border-collapse:collapse}}td,th{{padding:8px;border-bottom:1px
   <div class="kpi"><small>深夜消息</small><b>{night} 条</b></div>
 </div>
 <section class="card"><h2>全年 12 个月活跃走势</h2><div class="bars">{m_bars}</div></section>
+{duo_block}
 <section class="card"><h2>年度高频热词</h2><div>{kws_html}</div></section>
 <section class="card"><h2>年度排行榜</h2><table><tr><th>排名</th><th>对象</th><th>总消息</th><th>发出 / 收到</th></tr>{rank_rows}</table></section>
 {ai_block}
@@ -1050,6 +1200,16 @@ table{{width:100%;border-collapse:collapse}}td,th{{padding:8px;border-bottom:1px
     );
     fs::write(out_path, html)?;
     Ok(())
+}
+
+pub fn fmt_reply_secs(secs: f32) -> String {
+    if secs <= 0.5 {
+        "-".into()
+    } else if secs < 60.0 {
+        format!("{:.0} 秒秒回", secs)
+    } else {
+        format!("{:.1} 分钟", secs / 60.0)
+    }
 }
 
 fn format_wan(n: usize) -> String {

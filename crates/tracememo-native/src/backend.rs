@@ -621,14 +621,56 @@ impl BackendBridge {
         });
     }
 
-    pub fn spawn_ask(&self, q: String, model: Option<String>, extract: bool, ctx: eframe::egui::Context) {
+    pub fn spawn_ask(
+        &self,
+        q: String,
+        ai_cfg: crate::annual_report::AiProviderConfig,
+        model: Option<String>,
+        extract: bool,
+        ctx: eframe::egui::Context,
+    ) {
         let core = Arc::clone(&self.core);
         let tx = self.tx.clone();
         self.rt.spawn(async move {
-            let res = core.magpie.ask_with_memory(&core.memory, &q, model.as_deref(), extract).await.map_err(|e| e.to_string());
-            if res.is_ok() {
-                let _ = tx.send(BgEvent::MagpieUpdated(core.magpie.inspect_status().await));
-            }
+            let use_direct_api = ai_cfg.provider != crate::annual_report::AiProviderKind::LocalMagpie
+                && !ai_cfg.api_key.trim().is_empty();
+            let res = if use_direct_api {
+                let hits = core.memory.search_episodic_evidence(&q, 8).unwrap_or_default();
+                let facts = core.memory.recall_relevant_facts(&q, 12).unwrap_or_default();
+                let mut ctx_txt = String::new();
+                for h in &hits {
+                    ctx_txt.push_str(&format!("[会话: {}]\n{}\n\n", h.session_name, h.transcript));
+                }
+                if !facts.is_empty() {
+                    ctx_txt.push_str("【已沉淀长期记忆】：\n");
+                    for f in facts.iter().take(12) {
+                        ctx_txt.push_str(&format!("- {}: {}\n", f.subject, f.fact));
+                    }
+                }
+                let sys = "你是『迹忆 TraceMemo』私人微信知识库助手。请严格根据提供的真实微信对话切片回答用户问题，给出清晰结论并引用具体会话/原话，严禁编造。";
+                let usr = format!("用户问题：{q}\n\n检索到的相关微信记录：\n{ctx_txt}");
+                crate::annual_report::call_openai_compatible_chat(&ai_cfg, sys, &usr)
+                    .await
+                    .map(|answer| AskWechatResponse {
+                        answer,
+                        model_used: ai_cfg.model.clone(),
+                        auto_started_gateway: false,
+                        evidences: hits,
+                        recalled_facts: facts,
+                        newly_extracted_facts: Vec::new(),
+                    })
+                    .map_err(|e| e.to_string())
+            } else {
+                let r = core
+                    .magpie
+                    .ask_with_memory(&core.memory, &q, model.as_deref(), extract)
+                    .await
+                    .map_err(|e| e.to_string());
+                if r.is_ok() {
+                    let _ = tx.send(BgEvent::MagpieUpdated(core.magpie.inspect_status().await));
+                }
+                r
+            };
             let _ = tx.send(BgEvent::AskFinished(res));
             ctx.request_repaint();
         });
@@ -673,6 +715,7 @@ impl BackendBridge {
         &self,
         sess: SessionSummary,
         cfg: crate::poster::PosterSummaryConfig,
+        ai_cfg: crate::annual_report::AiProviderConfig,
         model: Option<String>,
         ctx: eframe::egui::Context,
     ) {
@@ -692,12 +735,19 @@ impl BackendBridge {
             .await;
             let Ok((dossier, sys, prompt)) = prep else { return };
             let _ = tx.send(BgEvent::StudioRefreshed { dossier, rendered: None });
-            let res = core
-                .magpie
-                .complete_direct(&sys, &prompt, model.as_deref(), 0.35)
-                .await
-                .map(|(ans, _)| ans)
-                .map_err(|e| e.to_string());
+            let use_direct_api = ai_cfg.provider != crate::annual_report::AiProviderKind::LocalMagpie
+                && !ai_cfg.api_key.trim().is_empty();
+            let res = if use_direct_api {
+                crate::annual_report::call_openai_compatible_chat(&ai_cfg, &sys, &prompt)
+                    .await
+                    .map_err(|e| e.to_string())
+            } else {
+                core.magpie
+                    .complete_direct(&sys, &prompt, model.as_deref(), 0.35)
+                    .await
+                    .map(|(ans, _)| ans)
+                    .map_err(|e| e.to_string())
+            };
             let _ = tx.send(BgEvent::PosterSummaryReady(res));
             ctx.request_repaint();
         });

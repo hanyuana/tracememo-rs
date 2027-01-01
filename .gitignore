@@ -5,6 +5,7 @@
 .DS_Store
 
 /backups/
+/release/
 *.mp4
 *.jpg
 *.exit

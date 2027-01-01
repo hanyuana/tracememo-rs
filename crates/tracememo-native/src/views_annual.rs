@@ -397,6 +397,42 @@ pub fn render_annual_view(
                         }
                     });
 
+                    if let Some(ref d) = r.duo {
+                        ui.add_space(12.0);
+                        card_frame(pal).show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                draw_icon(ui, Icon::Sparkle, 17.0, pal.ai_indigo);
+                                ui.label(
+                                    RichText::new(format!("双人关系档案 · 与 {}", d.peer_name))
+                                        .size(15.0)
+                                        .color(pal.text_primary)
+                                        .strong(),
+                                );
+                                pill_tag(ui, &format!("默契度 {} 分", d.affinity_score), pal.ai_soft, pal.ai_indigo);
+                            });
+                            ui.add_space(8.0);
+                            ui.columns(3, |c| {
+                                mini_kpi(&mut c[0], pal, "主动破冰 (我/对方)", &format!("{} / {}", d.my_initiations, d.peer_initiations));
+                                mini_kpi(
+                                    &mut c[1],
+                                    pal,
+                                    "平均回复 (我/对方)",
+                                    &format!(
+                                        "{} / {}",
+                                        crate::annual_report::fmt_reply_secs(d.my_avg_reply_secs),
+                                        crate::annual_report::fmt_reply_secs(d.peer_avg_reply_secs)
+                                    ),
+                                );
+                                mini_kpi(
+                                    &mut c[2],
+                                    pal,
+                                    "表情包PK · 早晚安",
+                                    &format!("{}vs{} · {}/{}", d.my_stickers, d.peer_stickers, d.good_morning_cnt, d.good_night_cnt),
+                                );
+                            });
+                        });
+                    }
+
                     if !r.ai_commentary.trim().is_empty() {
                         ui.add_space(12.0);
                         card_frame(pal).show(ui, |ui| {
