@@ -287,6 +287,7 @@ impl BackendBridge {
     pub fn spawn_generate_annual_report(
         &self,
         year: i32,
+        scope: crate::annual_report::AnnualScope,
         target_session: Option<SessionSummary>,
         all_sessions: Vec<SessionSummary>,
         ctx: eframe::egui::Context,
@@ -304,6 +305,7 @@ impl BackendBridge {
                 crate::annual_report::build_annual_report(
                     &conn,
                     year,
+                    scope,
                     target_session.as_ref(),
                     &all_sessions,
                     |msg| {

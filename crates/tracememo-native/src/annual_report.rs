@@ -11,6 +11,25 @@ use crate::group_intel::extract_top_keywords;
 use crate::poster::{render_svg_to_poster, RenderedPoster};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AnnualScope {
+    AllFriendsOnly,
+    AllWechat,
+    SingleFriend,
+    SingleGroup,
+}
+
+impl AnnualScope {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::AllFriendsOnly => "仅好友私聊（不含群）",
+            Self::AllWechat => "全部微信（含群聊）",
+            Self::SingleFriend => "单个好友",
+            Self::SingleGroup => "单个群聊",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AnnualTheme {
     MidnightStar,
     PaperReceipt,
@@ -110,6 +129,7 @@ impl AnnualReport {
 pub fn build_annual_report(
     conn: &WcdbConnection,
     year: i32,
+    scope: AnnualScope,
     target_session: Option<&SessionSummary>,
     all_sessions: &[SessionSummary],
     on_progress: impl Fn(String),
@@ -125,23 +145,42 @@ pub fn build_annual_report(
         .map(|d| d.timestamp())
         .unwrap_or(i64::MAX);
 
-    let (is_global, scope_title, targets): (bool, String, Vec<SessionSummary>) =
-        if let Some(s) = target_session {
-            (false, s.display_name.clone(), vec![s.clone()])
-        } else {
+    let is_system_session = |s: &SessionSummary| -> bool {
+        s.username.starts_with("gh_")
+            || s.username.starts_with("weixin")
+            || s.username.contains("filehelper")
+            || s.username.contains("newsapp")
+            || s.username.contains("fmessage")
+            || s.username.contains("medianote")
+            || s.username.contains("floatbottle")
+    };
+
+    let (is_global, scope_title, targets): (bool, String, Vec<SessionSummary>) = match scope {
+        AnnualScope::SingleFriend => {
+            let s = target_session.ok_or_else(|| anyhow::anyhow!("请先选择要统计的好友"))?;
+            (false, format!("与 {} 的 {year} 年度记忆", s.display_name), vec![s.clone()])
+        }
+        AnnualScope::SingleGroup => {
+            let s = target_session.ok_or_else(|| anyhow::anyhow!("请先选择要统计的群聊"))?;
+            (false, format!("{} · {year} 群聊年度大赏", s.display_name), vec![s.clone()])
+        }
+        AnnualScope::AllFriendsOnly => {
             let list: Vec<SessionSummary> = all_sessions
                 .iter()
-                .filter(|s| {
-                    !s.username.starts_with("gh_")
-                        && !s.username.starts_with("weixin")
-                        && !s.username.contains("filehelper")
-                        && !s.username.contains("newsapp")
-                        && !s.username.contains("fmessage")
-                })
+                .filter(|s| !s.is_group && !s.username.ends_with("@chatroom") && !is_system_session(s))
                 .cloned()
                 .collect();
-            (true, format!("{year} 个人微信年度报告"), list)
-        };
+            (true, format!("{year} 个人微信年度报告（仅好友私聊）"), list)
+        }
+        AnnualScope::AllWechat => {
+            let list: Vec<SessionSummary> = all_sessions
+                .iter()
+                .filter(|s| !is_system_session(s))
+                .cloned()
+                .collect();
+            (true, format!("{year} 全部微信年度报告（含群聊）"), list)
+        }
+    };
 
     let mut report = AnnualReport {
         year,

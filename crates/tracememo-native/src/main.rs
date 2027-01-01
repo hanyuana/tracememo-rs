@@ -16,7 +16,7 @@ mod views_studio;
 use std::collections::{HashMap, VecDeque};
 use std::time::{Duration, Instant};
 
-use annual_report::{export_annual_html, render_annual_poster, AnnualReport, AnnualTheme};
+use annual_report::{export_annual_html, render_annual_poster, AnnualReport, AnnualScope, AnnualTheme};
 use backend::{BackendBridge, BgEvent};
 use chrono::Datelike;
 use eframe::egui::{
@@ -114,7 +114,9 @@ struct TraceMemoNativeApp {
     saved_poster_path: Option<String>,
 
     annual_year: i32,
-    annual_scope_idx: usize,
+    annual_scope: AnnualScope,
+    annual_target_username: String,
+    annual_target_search: String,
     annual_theme: AnnualTheme,
     annual_generating: bool,
     annual_progress: String,
@@ -209,7 +211,9 @@ impl TraceMemoNativeApp {
             poster_size: (700, 780),
             saved_poster_path: None,
             annual_year: default_annual_year,
-            annual_scope_idx: 0,
+            annual_scope: AnnualScope::AllFriendsOnly,
+            annual_target_username: String::new(),
+            annual_target_search: String::new(),
             annual_theme: AnnualTheme::MidnightStar,
             annual_generating: false,
             annual_progress: String::new(),
@@ -750,9 +754,13 @@ impl eframe::App for TraceMemoNativeApp {
                         }
                         ChatViewAction::JumpToAnnual => {
                             if let Some(ref cur) = self.active_session {
-                                if let Some(idx) = self.sessions.iter().position(|x| x.username == cur.username) {
-                                    self.annual_scope_idx = idx + 1;
-                                }
+                                let is_grp = cur.is_group || cur.username.ends_with("@chatroom");
+                                self.annual_scope = if is_grp {
+                                    AnnualScope::SingleGroup
+                                } else {
+                                    AnnualScope::SingleFriend
+                                };
+                                self.annual_target_username = cur.username.clone();
                             }
                             self.tab = NavTab::Annual;
                         }
@@ -819,7 +827,9 @@ impl eframe::App for TraceMemoNativeApp {
                             &pal,
                             &self.sessions,
                             &mut self.annual_year,
-                            &mut self.annual_scope_idx,
+                            &mut self.annual_scope,
+                            &mut self.annual_target_username,
+                            &mut self.annual_target_search,
                             &mut self.annual_theme,
                             self.annual_generating,
                             &self.annual_progress,
@@ -999,13 +1009,14 @@ impl TraceMemoNativeApp {
                 self.annual_generating = true;
                 self.annual_saved_hint = None;
                 self.annual_progress = format!("正在扫描 {} 年微信记录…", self.annual_year);
-                let target = if self.annual_scope_idx == 0 {
-                    None
+                let target = if matches!(self.annual_scope, AnnualScope::SingleFriend | AnnualScope::SingleGroup) {
+                    self.sessions.iter().find(|s| s.username == self.annual_target_username).cloned()
                 } else {
-                    self.sessions.get(self.annual_scope_idx - 1).cloned()
+                    None
                 };
                 self.bridge.spawn_generate_annual_report(
                     self.annual_year,
+                    self.annual_scope,
                     target,
                     self.sessions.clone(),
                     ctx.clone(),

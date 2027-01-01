@@ -4,7 +4,7 @@ use eframe::egui::{
 };
 use tracememo_core::SessionSummary;
 
-use crate::annual_report::{AnnualReport, AnnualTheme};
+use crate::annual_report::{AnnualReport, AnnualScope, AnnualTheme};
 use crate::icons::{draw_icon, Icon};
 use crate::theme::{card_frame, pill_tag, primary_btn, subtle_btn, Palette};
 
@@ -23,7 +23,9 @@ pub fn render_annual_view(
     pal: &Palette,
     sessions: &[SessionSummary],
     selected_year: &mut i32,
-    selected_scope_idx: &mut usize, // 0 = 全账号个人年度报告, >=1 = 具体会话 sessions[idx-1]
+    scope: &mut AnnualScope,
+    target_username: &mut String,
+    target_search: &mut String,
     theme: &mut AnnualTheme,
     generating: bool,
     progress_text: &str,
@@ -63,27 +65,79 @@ pub fn render_annual_view(
                                     ui.selectable_value(selected_year, y, format!("{y} 年"));
                                 }
                             });
-
-                        ui.add_space(8.0);
-                        ui.label(RichText::new("统计范围:").size(13.0).color(pal.text_secondary));
-                        let scope_label = if *selected_scope_idx == 0 {
-                            "全账号个人年度报告".to_string()
-                        } else {
-                            sessions
-                                .get(*selected_scope_idx - 1)
-                                .map(|s| s.display_name.clone())
-                                .unwrap_or_else(|| "全账号个人年度报告".to_string())
-                        };
-                        egui::ComboBox::from_id_salt("annual_scope_combo")
-                            .width(210.0)
-                            .selected_text(scope_label)
-                            .show_ui(ui, |ui| {
-                                ui.selectable_value(selected_scope_idx, 0, "全账号个人年度报告（跨全部聊天）");
-                                for (i, s) in sessions.iter().take(60).enumerate() {
-                                    ui.selectable_value(selected_scope_idx, i + 1, &s.display_name);
-                                }
-                            });
                     });
+
+                    ui.add_space(8.0);
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(RichText::new("统计模式:").size(13.0).color(pal.text_secondary));
+                        for mode in [
+                            AnnualScope::AllFriendsOnly,
+                            AnnualScope::AllWechat,
+                            AnnualScope::SingleFriend,
+                            AnnualScope::SingleGroup,
+                        ] {
+                            if ui.selectable_label(*scope == mode, mode.label()).clicked() {
+                                *scope = mode;
+                                target_search.clear();
+                                if matches!(mode, AnnualScope::SingleFriend | AnnualScope::SingleGroup) {
+                                    let want_group = mode == AnnualScope::SingleGroup;
+                                    let valid = sessions.iter().any(|s| {
+                                        s.username == *target_username
+                                            && (s.is_group || s.username.ends_with("@chatroom")) == want_group
+                                    });
+                                    if !valid {
+                                        if let Some(first) = sessions.iter().find(|s| {
+                                            (s.is_group || s.username.ends_with("@chatroom")) == want_group
+                                                && !s.username.starts_with("gh_")
+                                                && !s.username.starts_with("weixin")
+                                        }) {
+                                            *target_username = first.username.clone();
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    });
+
+                    if matches!(*scope, AnnualScope::SingleFriend | AnnualScope::SingleGroup) {
+                        let want_group = *scope == AnnualScope::SingleGroup;
+                        let kw = target_search.trim().to_ascii_lowercase();
+                        let filtered: Vec<&SessionSummary> = sessions
+                            .iter()
+                            .filter(|s| {
+                                (s.is_group || s.username.ends_with("@chatroom")) == want_group
+                                    && !s.username.starts_with("gh_")
+                                    && !s.username.starts_with("weixin")
+                                    && (kw.is_empty() || s.display_name.to_ascii_lowercase().contains(&kw))
+                            })
+                            .collect();
+                        ui.add_space(6.0);
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                RichText::new(if want_group { "选择群聊:" } else { "选择好友:" })
+                                    .size(13.0)
+                                    .color(pal.text_secondary),
+                            );
+                            ui.add(
+                                egui::TextEdit::singleline(target_search)
+                                    .desired_width(110.0)
+                                    .hint_text("筛选名称…"),
+                            );
+                            let cur_label = sessions
+                                .iter()
+                                .find(|s| s.username == *target_username)
+                                .map(|s| s.display_name.as_str())
+                                .unwrap_or(if want_group { "请选择群聊" } else { "请选择好友" });
+                            egui::ComboBox::from_id_salt("annual_target_combo")
+                                .width(200.0)
+                                .selected_text(cur_label)
+                                .show_ui(ui, |ui| {
+                                    for s in filtered.iter().take(120) {
+                                        ui.selectable_value(target_username, s.username.clone(), &s.display_name);
+                                    }
+                                });
+                        });
+                    }
 
                     ui.add_space(10.0);
                     ui.horizontal(|ui| {
