@@ -16,7 +16,10 @@ mod views_studio;
 use std::collections::{HashMap, VecDeque};
 use std::time::{Duration, Instant};
 
-use annual_report::{export_annual_html, render_annual_poster, AiProviderConfig, AnnualReport, AnnualScope, AnnualTheme};
+use annual_report::{
+    export_annual_html, render_annual_poster, AiProviderConfig, AnnualReport, AnnualScope,
+    AnnualTheme, ReportPeriod,
+};
 use backend::{BackendBridge, BgEvent};
 use chrono::Datelike;
 use eframe::egui::{
@@ -113,6 +116,7 @@ struct TraceMemoNativeApp {
     poster_size: (usize, usize),
     saved_poster_path: Option<String>,
 
+    annual_period: ReportPeriod,
     annual_year: i32,
     annual_scope: AnnualScope,
     annual_target_username: String,
@@ -212,6 +216,7 @@ impl TraceMemoNativeApp {
             poster_png: Vec::new(),
             poster_size: (700, 780),
             saved_poster_path: None,
+            annual_period: ReportPeriod::ThisWeek,
             annual_year: default_annual_year,
             annual_scope: AnnualScope::AllFriendsOnly,
             annual_target_username: String::new(),
@@ -497,7 +502,7 @@ impl TraceMemoNativeApp {
                         "回忆与洞察",
                         vec![
                             (NavTab::Archive, Icon::Chat, "对话档案"),
-                            (NavTab::Annual, Icon::Sparkle, "年终总结"),
+                            (NavTab::Annual, Icon::Sparkle, "时光总结"),
                             (NavTab::Poster, Icon::Poster, "群聊总结与海报"),
                             (NavTab::Ask, Icon::Sparkle, "问问迹忆"),
                         ],
@@ -848,6 +853,7 @@ impl eframe::App for TraceMemoNativeApp {
                             self.magpie.as_ref(),
                             &mut self.selected_model,
                             &mut self.ai_provider_cfg,
+                            &mut self.annual_period,
                             &mut self.annual_year,
                             &mut self.annual_scope,
                             &mut self.annual_target_username,
@@ -1037,6 +1043,7 @@ impl TraceMemoNativeApp {
                     None
                 };
                 self.bridge.spawn_generate_annual_report(
+                    self.annual_period,
                     self.annual_year,
                     self.annual_scope,
                     target,

@@ -286,6 +286,7 @@ impl BackendBridge {
 
     pub fn spawn_generate_annual_report(
         &self,
+        period: crate::annual_report::ReportPeriod,
         year: i32,
         scope: crate::annual_report::AnnualScope,
         target_session: Option<SessionSummary>,
@@ -300,10 +301,11 @@ impl BackendBridge {
             let res = tokio::task::spawn_blocking(move || {
                 let conn = match &*core.mode.read() {
                     SourceMode::Live(c) => Arc::clone(c),
-                    SourceMode::Disconnected => anyhow::bail!("请先连接微信数据库后再生成年终总结"),
+                    SourceMode::Disconnected => anyhow::bail!("请先连接微信数据库后再生成总结"),
                 };
                 crate::annual_report::build_annual_report(
                     &conn,
+                    period,
                     year,
                     scope,
                     target_session.as_ref(),

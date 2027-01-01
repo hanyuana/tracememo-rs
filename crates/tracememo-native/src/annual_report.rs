@@ -138,6 +138,14 @@ use crate::group_intel::extract_top_keywords;
 use crate::poster::{render_svg_to_poster, RenderedPoster};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReportPeriod {
+    ThisWeek,
+    ThisMonth,
+    ThisYear,
+    CustomYear,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AnnualScope {
     AllFriendsOnly,
     AllWechat,
@@ -173,8 +181,10 @@ impl AnnualTheme {
     }
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub struct AnnualReport {
+    pub period: ReportPeriod,
+    pub period_label: String,
     pub year: i32,
     pub scope_title: String,
     pub is_global: bool,
@@ -190,6 +200,8 @@ pub struct AnnualReport {
     pub reciprocity_label: String,
     pub weekend_messages: usize,
     pub monthly_counts: [usize; 12],
+    /// 周一(0) ~ 周日(6) 分布，供「本周总结」展示 7 天节奏
+    pub weekday_counts: [usize; 7],
     pub hourly_counts: [usize; 24],
     pub night_owl_count: usize,
     pub busiest_day: Option<(String, usize)>,
@@ -202,9 +214,44 @@ pub struct AnnualReport {
     pub top_keywords: Vec<(String, usize)>,
     pub persona_title: String,
     pub persona_desc: String,
-    /// 按全年时间轴均匀采样的代表性真实原话，供 AI 深度年度分析使用（不含敏感系统消息）
+    /// 按时间轴打分采样的代表性真实原话，供 AI 深度分析使用
     pub ai_samples: Vec<String>,
     pub ai_commentary: String,
+}
+
+impl Default for AnnualReport {
+    fn default() -> Self {
+        Self {
+            period: ReportPeriod::CustomYear,
+            period_label: String::new(),
+            year: 2026,
+            scope_title: String::new(),
+            is_global: true,
+            scanned_sessions: 0,
+            total_messages: 0,
+            sent_messages: 0,
+            received_messages: 0,
+            total_chars: 0,
+            active_days: 0,
+            max_streak_days: 0,
+            reciprocity_label: String::new(),
+            weekend_messages: 0,
+            monthly_counts: [0; 12],
+            weekday_counts: [0; 7],
+            hourly_counts: [0; 24],
+            night_owl_count: 0,
+            busiest_day: None,
+            first_msg: None,
+            latest_night_msg: None,
+            type_counts: [0; 6],
+            top_rank: Vec::new(),
+            top_keywords: Vec::new(),
+            persona_title: String::new(),
+            persona_desc: String::new(),
+            ai_samples: Vec::new(),
+            ai_commentary: String::new(),
+        }
+    }
 }
 
 impl AnnualReport {
@@ -294,22 +341,64 @@ impl AnnualReport {
 /// 纯 Rust 低内存流式扫描：逐会话统计后立即释放消息向量，4GB 内存普通笔记本也可流畅跑完
 pub fn build_annual_report(
     conn: &WcdbConnection,
+    period: ReportPeriod,
     year: i32,
     scope: AnnualScope,
     target_session: Option<&SessionSummary>,
     all_sessions: &[SessionSummary],
     on_progress: impl Fn(String),
 ) -> Result<AnnualReport> {
-    let start_ts = Local
-        .with_ymd_and_hms(year, 1, 1, 0, 0, 0)
-        .single()
-        .map(|d| d.timestamp())
-        .unwrap_or(0);
-    let end_ts = Local
-        .with_ymd_and_hms(year + 1, 1, 1, 0, 0, 0)
-        .single()
-        .map(|d| d.timestamp())
-        .unwrap_or(i64::MAX);
+    let now = Local::now();
+    let (start_ts, end_ts, period_label, eff_year) = match period {
+        ReportPeriod::ThisWeek => {
+            let days_from_mon = now.weekday().num_days_from_monday() as i64;
+            let mon_date = now.date_naive() - chrono::Duration::days(days_from_mon);
+            let sun_date = mon_date + chrono::Duration::days(6);
+            let start = Local
+                .from_local_datetime(&mon_date.and_hms_opt(0, 0, 0).unwrap())
+                .single()
+                .map(|d| d.timestamp())
+                .unwrap_or(0);
+            let end = start + 7 * 86_400;
+            let lbl = format!(
+                "本周 ({}.{:02}–{}.{:02})",
+                mon_date.month(),
+                mon_date.day(),
+                sun_date.month(),
+                sun_date.day()
+            );
+            (start, end, lbl, now.year())
+        }
+        ReportPeriod::ThisMonth => {
+            let start = Local
+                .with_ymd_and_hms(now.year(), now.month(), 1, 0, 0, 0)
+                .single()
+                .map(|d| d.timestamp())
+                .unwrap_or(0);
+            let (ny, nm) = if now.month() == 12 {
+                (now.year() + 1, 1)
+            } else {
+                (now.year(), now.month() + 1)
+            };
+            let end = Local
+                .with_ymd_and_hms(ny, nm, 1, 0, 0, 0)
+                .single()
+                .map(|d| d.timestamp())
+                .unwrap_or(i64::MAX);
+            (start, end, format!("{}年{}月 本月", now.year(), now.month()), now.year())
+        }
+        ReportPeriod::ThisYear => {
+            let y = now.year();
+            let start = Local.with_ymd_and_hms(y, 1, 1, 0, 0, 0).single().map(|d| d.timestamp()).unwrap_or(0);
+            let end = Local.with_ymd_and_hms(y + 1, 1, 1, 0, 0, 0).single().map(|d| d.timestamp()).unwrap_or(i64::MAX);
+            (start, end, format!("{y} 本年"), y)
+        }
+        ReportPeriod::CustomYear => {
+            let start = Local.with_ymd_and_hms(year, 1, 1, 0, 0, 0).single().map(|d| d.timestamp()).unwrap_or(0);
+            let end = Local.with_ymd_and_hms(year + 1, 1, 1, 0, 0, 0).single().map(|d| d.timestamp()).unwrap_or(i64::MAX);
+            (start, end, format!("{year} 全年"), year)
+        }
+    };
 
     let is_system_session = |s: &SessionSummary| -> bool {
         s.username.starts_with("gh_")
@@ -324,11 +413,11 @@ pub fn build_annual_report(
     let (is_global, scope_title, targets): (bool, String, Vec<SessionSummary>) = match scope {
         AnnualScope::SingleFriend => {
             let s = target_session.ok_or_else(|| anyhow::anyhow!("请先选择要统计的好友"))?;
-            (false, format!("与 {} 的 {year} 年度记忆", s.display_name), vec![s.clone()])
+            (false, format!("与 {} · {period_label}记忆", s.display_name), vec![s.clone()])
         }
         AnnualScope::SingleGroup => {
             let s = target_session.ok_or_else(|| anyhow::anyhow!("请先选择要统计的群聊"))?;
-            (false, format!("{} · {year} 群聊年度大赏", s.display_name), vec![s.clone()])
+            (false, format!("{} · {period_label}盘点", s.display_name), vec![s.clone()])
         }
         AnnualScope::AllFriendsOnly => {
             let list: Vec<SessionSummary> = all_sessions
@@ -336,7 +425,7 @@ pub fn build_annual_report(
                 .filter(|s| !s.is_group && !s.username.ends_with("@chatroom") && !is_system_session(s))
                 .cloned()
                 .collect();
-            (true, format!("{year} 个人微信年度报告（仅好友私聊）"), list)
+            (true, format!("{period_label}微信总结（仅好友私聊）"), list)
         }
         AnnualScope::AllWechat => {
             let list: Vec<SessionSummary> = all_sessions
@@ -344,12 +433,14 @@ pub fn build_annual_report(
                 .filter(|s| !is_system_session(s))
                 .cloned()
                 .collect();
-            (true, format!("{year} 全部微信年度报告（含群聊）"), list)
+            (true, format!("{period_label}全部微信总结（含群聊）"), list)
         }
     };
 
     let mut report = AnnualReport {
-        year,
+        period,
+        period_label,
+        year: eff_year,
         scope_title,
         is_global,
         scanned_sessions: targets.len(),
@@ -410,8 +501,10 @@ pub fn build_annual_report(
 
             if let Some(dt) = Local.timestamp_opt(m.create_time, 0).single() {
                 let mi = (dt.month().saturating_sub(1) as usize).min(11);
+                let wi = dt.weekday().num_days_from_monday() as usize;
                 let hi = (dt.hour() as usize).min(23);
                 report.monthly_counts[mi] += 1;
+                report.weekday_counts[wi.min(6)] += 1;
                 report.hourly_counts[hi] += 1;
                 let day_str = dt.format("%Y-%m-%d").to_string();
                 *day_counts.entry(day_str).or_insert(0) += 1;
@@ -629,27 +722,54 @@ pub fn render_annual_poster(report: &AnnualReport, theme: AnnualTheme) -> Result
     let mut y = 308u32;
     let mut blocks = String::new();
 
-    // 1) 12 个月活跃柱状图
-    let max_m = report.monthly_counts.iter().copied().max().unwrap_or(1).max(1);
-    let mut m_bars = String::new();
-    for (i, &cnt) in report.monthly_counts.iter().enumerate() {
-        let bx = 56 + (i as u32) * 54;
-        let bh = ((cnt as f32 / max_m as f32) * 105.0).round().max(4.0) as u32;
-        let by = y + 162 - bh;
-        m_bars.push_str(&format!(
-            r#"<rect x="{bx}" y="{by}" width="28" height="{bh}" rx="6" fill="{accent_c}" fill-opacity="0.88"/>
-            <text x="{}" y="{}" text-anchor="middle" font-size="11" fill="{muted_c}">{}月</text>"#,
-            bx + 14,
-            y + 182,
-            i + 1
+    // 1) 趋势柱状图：本周模式显示周一~周日 7 天，其余显示 1~12 月
+    if report.period == ReportPeriod::ThisWeek {
+        let days = ["周一", "周二", "周三", "周四", "周五", "周六", "周日"];
+        let max_d = report.weekday_counts.iter().copied().max().unwrap_or(1).max(1);
+        let mut w_bars = String::new();
+        for (i, &cnt) in report.weekday_counts.iter().enumerate() {
+            let bx = 76 + (i as u32) * 90;
+            let bh = ((cnt as f32 / max_d as f32) * 105.0).round().max(4.0) as u32;
+            let by = y + 162 - bh;
+            w_bars.push_str(&format!(
+                r#"<rect x="{bx}" y="{by}" width="44" height="{bh}" rx="8" fill="{accent_c}" fill-opacity="0.90"/>
+                <text x="{}" y="{}" text-anchor="middle" font-size="11.5" fill="{muted_c}">{}</text>
+                <text x="{}" y="{}" text-anchor="middle" font-size="11" fill="{text_c}">{cnt}</text>"#,
+                bx + 22,
+                y + 182,
+                days[i],
+                bx + 22,
+                by.saturating_sub(6)
+            ));
+        }
+        blocks.push_str(&format!(
+            r#"<rect x="28" y="{y}" width="704" height="200" rx="18" fill="{card_bg}" stroke="{card_stroke}"/>
+            <text x="54" y="{}" font-size="17" fill="{title_c}" font-weight="bold">本周 7 天聊天节奏</text>
+            {w_bars}"#,
+            y + 34
+        ));
+    } else {
+        let max_m = report.monthly_counts.iter().copied().max().unwrap_or(1).max(1);
+        let mut m_bars = String::new();
+        for (i, &cnt) in report.monthly_counts.iter().enumerate() {
+            let bx = 56 + (i as u32) * 54;
+            let bh = ((cnt as f32 / max_m as f32) * 105.0).round().max(4.0) as u32;
+            let by = y + 162 - bh;
+            m_bars.push_str(&format!(
+                r#"<rect x="{bx}" y="{by}" width="28" height="{bh}" rx="6" fill="{accent_c}" fill-opacity="0.88"/>
+                <text x="{}" y="{}" text-anchor="middle" font-size="11" fill="{muted_c}">{}月</text>"#,
+                bx + 14,
+                y + 182,
+                i + 1
+            ));
+        }
+        blocks.push_str(&format!(
+            r#"<rect x="28" y="{y}" width="704" height="200" rx="18" fill="{card_bg}" stroke="{card_stroke}"/>
+            <text x="54" y="{}" font-size="17" fill="{title_c}" font-weight="bold">全年 12 个月聊天节奏</text>
+            {m_bars}"#,
+            y + 34
         ));
     }
-    blocks.push_str(&format!(
-        r#"<rect x="28" y="{y}" width="704" height="200" rx="18" fill="{card_bg}" stroke="{card_stroke}"/>
-        <text x="54" y="{}" font-size="17" fill="{title_c}" font-weight="bold">全年 12 个月聊天节奏</text>
-        {m_bars}"#,
-        y + 34
-    ));
     y += 216;
 
     // 2) 24 小时作息分布

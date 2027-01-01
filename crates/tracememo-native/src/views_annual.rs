@@ -5,7 +5,9 @@ use eframe::egui::{
 use tracememo_core::SessionSummary;
 use tracememo_magpie::MagpieStatus;
 
-use crate::annual_report::{AiProviderConfig, AiProviderKind, AnnualReport, AnnualScope, AnnualTheme};
+use crate::annual_report::{
+    AiProviderConfig, AiProviderKind, AnnualReport, AnnualScope, AnnualTheme, ReportPeriod,
+};
 use crate::icons::{draw_icon, Icon};
 use crate::theme::{card_frame, pill_tag, primary_btn, segmented_bar, subtle_btn, Palette};
 
@@ -27,6 +29,7 @@ pub fn render_annual_view(
     magpie: Option<&MagpieStatus>,
     selected_model: &mut String,
     ai_cfg: &mut AiProviderConfig,
+    period: &mut ReportPeriod,
     selected_year: &mut i32,
     scope: &mut AnnualScope,
     target_username: &mut String,
@@ -51,8 +54,8 @@ pub fn render_annual_view(
                     ui.horizontal(|ui| {
                         draw_icon(ui, Icon::Sparkle, 20.0, pal.accent);
                         ui.label(
-                            RichText::new("微信年终总结 · 年度记忆报告")
-                                .size(18.0)
+                            RichText::new("微信时光总结 · 本周 / 本月 / 本年")
+                                .size(17.5)
                                 .color(pal.text_primary)
                                 .strong(),
                         );
@@ -60,16 +63,28 @@ pub fn render_annual_view(
                     });
                     ui.add_space(10.0);
 
-                    ui.horizontal(|ui| {
-                        ui.label(RichText::new("年份:").size(13.0).color(pal.text_secondary));
-                        egui::ComboBox::from_id_salt("annual_year_combo")
-                            .width(92.0)
-                            .selected_text(format!("{selected_year} 年"))
-                            .show_ui(ui, |ui| {
-                                for y in (2023..=2027).rev() {
-                                    ui.selectable_value(selected_year, y, format!("{y} 年"));
-                                }
-                            });
+                    ui.horizontal_wrapped(|ui| {
+                        segmented_bar(
+                            ui,
+                            pal,
+                            period,
+                            &[
+                                (ReportPeriod::ThisWeek, "本周总结"),
+                                (ReportPeriod::ThisMonth, "本月总结"),
+                                (ReportPeriod::ThisYear, "本年总结"),
+                                (ReportPeriod::CustomYear, "历年回顾"),
+                            ],
+                        );
+                        if *period == ReportPeriod::CustomYear {
+                            egui::ComboBox::from_id_salt("annual_year_combo")
+                                .width(88.0)
+                                .selected_text(format!("{selected_year} 年"))
+                                .show_ui(ui, |ui| {
+                                    for y in (2023..=2027).rev() {
+                                        ui.selectable_value(selected_year, y, format!("{y} 年"));
+                                    }
+                                });
+                        }
                     });
 
                     ui.add_space(8.0);
@@ -402,9 +417,15 @@ pub fn render_annual_view(
 
                     ui.add_space(12.0);
                     card_frame(pal).show(ui, |ui| {
-                        ui.label(RichText::new("全年 12 个月活跃分布").size(14.0).color(pal.text_primary).strong());
-                        ui.add_space(6.0);
-                        draw_monthly_bars(ui, pal, &r.monthly_counts);
+                        if r.period == ReportPeriod::ThisWeek {
+                            ui.label(RichText::new("本周 7 天活跃分布").size(14.0).color(pal.text_primary).strong());
+                            ui.add_space(6.0);
+                            draw_weekday_bars(ui, pal, &r.weekday_counts);
+                        } else {
+                            ui.label(RichText::new("全年 12 个月活跃分布").size(14.0).color(pal.text_primary).strong());
+                            ui.add_space(6.0);
+                            draw_monthly_bars(ui, pal, &r.monthly_counts);
+                        }
                     });
 
                     if !r.top_rank.is_empty() {
@@ -502,6 +523,29 @@ fn mini_kpi(ui: &mut Ui, pal: &Palette, label: &str, val: &str) {
             ui.label(RichText::new(label).size(11.5).color(pal.text_muted));
             ui.label(RichText::new(val).size(17.0).color(pal.text_primary).strong());
         });
+}
+
+fn draw_weekday_bars(ui: &mut Ui, pal: &Palette, counts: &[usize; 7]) {
+    let labels = ["周一", "周二", "周三", "周四", "周五", "周六", "周日"];
+    let max_c = counts.iter().copied().max().unwrap_or(1).max(1);
+    let desired = Vec2::new(ui.available_width(), 96.0);
+    let (rect, _) = ui.allocate_exact_size(desired, egui::Sense::hover());
+    let p = ui.painter();
+    let step = rect.width() / 7.0;
+    for (i, &c) in counts.iter().enumerate() {
+        let h = ((c as f32 / max_c as f32) * 64.0).max(3.0);
+        let x = rect.min.x + i as f32 * step + step * 0.24;
+        let w = (step * 0.52).max(10.0);
+        let bar = Rect::from_min_size(egui::pos2(x, rect.max.y - 20.0 - h), Vec2::new(w, h));
+        p.rect_filled(bar, CornerRadius::same(4), pal.accent);
+        p.text(
+            egui::pos2(x + w * 0.5, rect.max.y - 8.0),
+            egui::Align2::CENTER_CENTER,
+            labels[i],
+            egui::FontId::proportional(11.0),
+            Color32::from_gray(145),
+        );
+    }
 }
 
 fn draw_monthly_bars(ui: &mut Ui, pal: &Palette, counts: &[usize; 12]) {
