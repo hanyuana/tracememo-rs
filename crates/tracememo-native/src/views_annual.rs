@@ -299,7 +299,7 @@ pub fn render_annual_view(
                             if primary_btn(
                                 ui,
                                 pal,
-                                if generating { "正在扫描统计..." } else { "生成年终总结" },
+                                if generating { "正在扫描统计..." } else { "生成时光总结" },
                             )
                             .clicked()
                             {
@@ -341,7 +341,7 @@ pub fn render_annual_view(
                     ui.add_space(12.0);
                     // 核心数据 4 宫格
                     ui.columns(4, |c| {
-                        mini_kpi(&mut c[0], pal, "全年消息", &format!("{}", r.total_messages));
+                        mini_kpi(&mut c[0], pal, "总消息数", &format!("{}", r.total_messages));
                         mini_kpi(&mut c[1], pal, "最长连续不断联", &format!("{} 天", r.max_streak_days));
                         mini_kpi(&mut c[2], pal, "活跃天数", &format!("{} 天", r.active_days));
                         mini_kpi(&mut c[3], pal, "深夜消息", &format!("{} 条", r.night_owl_count));

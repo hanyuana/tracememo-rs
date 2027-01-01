@@ -422,18 +422,23 @@ pub fn build_annual_report(
         AnnualScope::AllFriendsOnly => {
             let list: Vec<SessionSummary> = all_sessions
                 .iter()
-                .filter(|s| !s.is_group && !s.username.ends_with("@chatroom") && !is_system_session(s))
+                .filter(|s| {
+                    !s.is_group
+                        && !s.username.ends_with("@chatroom")
+                        && !is_system_session(s)
+                        && (s.last_timestamp == 0 || s.last_timestamp >= start_ts)
+                })
                 .cloned()
                 .collect();
-            (true, format!("{period_label}微信总结（仅好友私聊）"), list)
+            (true, format!("{period_label} · 好友私聊总结"), list)
         }
         AnnualScope::AllWechat => {
             let list: Vec<SessionSummary> = all_sessions
                 .iter()
-                .filter(|s| !is_system_session(s))
+                .filter(|s| !is_system_session(s) && (s.last_timestamp == 0 || s.last_timestamp >= start_ts))
                 .cloned()
                 .collect();
-            (true, format!("{period_label}全部微信总结（含群聊）"), list)
+            (true, format!("{period_label} · 全部微信总结"), list)
         }
     };
 
@@ -460,7 +465,8 @@ pub fn build_annual_report(
     for (idx, sess) in targets.iter().enumerate() {
         if idx % 5 == 0 || !is_global {
             on_progress(format!(
-                "正在跨分片扫描 {year} 全年记录 ({}/{}) · {}…",
+                "正在扫描 {} 记录 ({}/{}) · {}…",
+                report.period_label,
                 idx + 1,
                 total_targets,
                 trunc(&sess.display_name, 12)
@@ -820,10 +826,13 @@ pub fn render_annual_poster(report: &AnnualReport, theme: AnnualTheme) -> Result
                 ry + 12
             ));
         }
-        let rtitle = if report.is_global {
-            "年度最常联系 Top 5"
-        } else {
-            "年度活跃发言 Top 5"
+        let rtitle = match (report.period, report.is_global) {
+            (ReportPeriod::ThisWeek, true) => "本周最常联系 Top 5",
+            (ReportPeriod::ThisWeek, false) => "本周活跃发言 Top 5",
+            (ReportPeriod::ThisMonth, true) => "本月最常联系 Top 5",
+            (ReportPeriod::ThisMonth, false) => "本月活跃发言 Top 5",
+            (_, true) => "年度最常联系 Top 5",
+            (_, false) => "年度活跃发言 Top 5",
         };
         blocks.push_str(&format!(
             r#"<rect x="28" y="{y}" width="704" height="{rh}" rx="18" fill="{card_bg}" stroke="{card_stroke}"/>
@@ -917,12 +926,12 @@ pub fn render_annual_poster(report: &AnnualReport, theme: AnnualTheme) -> Result
   </defs>
   <rect width="{w}" height="{total_h}" fill="{bg}"/>
   <rect x="28" y="24" width="704" height="176" rx="22" fill="url(#annualHero)"/>
-  <text x="56" y="64" font-size="14" fill="#FDE68A" font-weight="bold">TRACEMEMO · {} 年度记忆档案</text>
-  <text x="56" y="112" font-size="28" fill="#FFFFFF" font-weight="bold">{}</text>
-  <text x="56" y="150" font-size="16" fill="#E2E8F0">年度称号：「{}」 · {}</text>
+  <text x="56" y="64" font-size="14" fill="#FDE68A" font-weight="bold">TRACEMEMO · {} 记忆档案</text>
+  <text x="56" y="112" font-size="26" fill="#FFFFFF" font-weight="bold">{}</text>
+  <text x="56" y="150" font-size="16" fill="#E2E8F0">时光称号：「{}」 · {}</text>
   <text x="56" y="178" font-size="12.5" fill="#CBD5E1">纯 Rust 本地离线生成 · 隐私零上传</text>
   <rect x="28" y="214" width="166" height="78" rx="14" fill="{card_bg}" stroke="{card_stroke}"/>
-  <text x="46" y="240" font-size="12" fill="{muted_c}">全年总消息</text>
+  <text x="46" y="240" font-size="12" fill="{muted_c}">总消息数</text>
   <text x="46" y="272" font-size="23" fill="{title_c}" font-weight="bold">{}</text>
   <rect x="207" y="214" width="166" height="78" rx="14" fill="{card_bg}" stroke="{card_stroke}"/>
   <text x="225" y="240" font-size="12" fill="{muted_c}">累计总字数</text>
@@ -936,8 +945,8 @@ pub fn render_annual_poster(report: &AnnualReport, theme: AnnualTheme) -> Result
   {blocks}
   <text x="380" y="{}" text-anchor="middle" font-size="12" fill="{muted_c}">迹忆 TraceMemo-RS · 轻量纯 Rust 本地版</text>
 </svg>"##,
-        report.year,
-        esc_xml(&trunc(&report.scope_title, 22)),
+        esc_xml(&report.period_label),
+        esc_xml(&trunc(&report.scope_title, 26)),
         esc_xml(&report.persona_title),
         esc_xml(&trunc(&report.persona_desc, 26)),
         report.total_messages,
